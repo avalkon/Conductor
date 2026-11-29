@@ -10,8 +10,14 @@ public final class SongEquipPlanner {
     public record Result(List<LocalAgent.EquipRequirement> local, List<String> warnings, int remote) {}
     public record Target(CharacterInfo musician, String instrument) { }
     public record NetworkPlan(List<Target> targets, List<String> warnings) { }
+    public record PlannedInstrument(int track, String instrument) { }
     public static NetworkPlan planNetwork(Music.Song song, Map<String,Integer> assignments,
             List<CharacterInfo> roster, Map<Integer,String> setlistInstruments) {
+        return planNetwork(song,assignments,roster,setlistInstruments,Map.of());
+    }
+    public static NetworkPlan planNetwork(Music.Song song, Map<String,Integer> assignments,
+            List<CharacterInfo> roster, Map<Integer,String> setlistInstruments,
+            Map<String,PlannedInstrument> characterInstruments) {
         if(song==null)return new NetworkPlan(List.of(),List.of("Load an ABC song first"));
         Map<Integer,Music.Part> byTrack=new HashMap<>();
         for(Music.Part part:song.parts())byTrack.put(part.id(),part);
@@ -22,7 +28,8 @@ public final class SongEquipPlanner {
             if(id==null)continue;
             Music.Part part=byTrack.get(id);
             if(part==null){warnings.add("Missing ABC part X:"+id+" for "+musician.name());continue;}
-            String instrument=setlistInstruments.get(id);
+            PlannedInstrument planned=characterInstruments.get(musician.key());
+            String instrument=planned!=null && planned.track()==id ? planned.instrument() : setlistInstruments.get(id);
             if(instrument==null || instrument.isBlank())instrument=InstrumentMatcher.requiredInstrument(part.title());
             if(instrument==null || instrument.isBlank()){
                 warnings.add("Instrument not identified for X:"+id+" ("+musician.name()+")");continue;

@@ -29,6 +29,10 @@ public interface GameBackend {
     default void setChatPastePolicy(ChatPastePolicy policy) { }
     /** Last chat delivery path for diagnostic logging on this computer only. */
     default String lastChatInputMethod() { return "unspecified"; }
+    /** Bounds of verified current foreground game; never focuses another window. */
+    default java.awt.Rectangle foregroundBounds(GameWindow window) throws Exception {
+        throw new UnsupportedOperationException("Native SongBook sync requires a desktop backend");
+    }
     void sendChat(GameWindow window, String command) throws Exception;
     String description();
 }

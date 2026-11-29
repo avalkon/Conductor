@@ -26,6 +26,17 @@ public final class WindowsBackend implements GameBackend {
             [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
             [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint mapType);
             [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left,Top,Right,Bottom; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out RECT rect);
+            [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+            public static string Bounds(uint expected) {
+                SetProcessDPIAware();
+                IntPtr h=GetForegroundWindow();
+                uint pid; GetWindowThreadProcessId(h,out pid);
+                RECT r;
+                if(pid!=expected || !GetWindowRect(h,out r)) throw new Exception("Game is not foreground");
+                return r.Left+"|"+r.Top+"|"+(r.Right-r.Left)+"|"+(r.Bottom-r.Top);
+            }
             public static uint ForegroundPid() {
                 uint pid;
                 GetWindowThreadProcessId(GetForegroundWindow(), out pid);
@@ -79,6 +90,13 @@ public final class WindowsBackend implements GameBackend {
         String active = ps(NATIVE + "\n[ConductorKeyboard]::ForegroundPid()").strip();
         if (!active.equals(expected))
             throw new IOException("Refusing Windows input: intended LOTRO process " + expected + " is not foreground");
+    }
+    @Override public java.awt.Rectangle foregroundBounds(GameWindow window) throws Exception {
+        if(isSelectedLauncher(window))throw new IOException("Selected launcher is excluded from game input");
+        String[] parts=ps(NATIVE+"\n[ConductorKeyboard]::Bounds("+pid(window)+")").strip().split("\\|");
+        if(parts.length!=4)throw new IOException("Cannot read foreground game bounds");
+        return new java.awt.Rectangle(Integer.parseInt(parts[0]),Integer.parseInt(parts[1]),
+                Integer.parseInt(parts[2]),Integer.parseInt(parts[3]));
     }
     @Override public void focusWindow(GameWindow window) throws Exception {
         if(isSelectedLauncher(window))throw new IOException("Selected launcher is excluded from game input");

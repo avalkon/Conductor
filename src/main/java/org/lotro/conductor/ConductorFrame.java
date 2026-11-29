@@ -75,9 +75,12 @@ public final class ConductorFrame extends JFrame {
     };
     private final JTable rosterTable = new JTable(rosterModel);
     private final Map<String,Integer> assignments = new HashMap<>();
+    private final Set<String> unassignedForSong=new HashSet<>();
+    private boolean ordinarySongLoading;
     private final SharedTrackApproval sharedTrackApproval = new SharedTrackApproval();
     /** Focus return only when the group's network action results have been received. */
     private final CommandFocusTracker focusTracker = new CommandFocusTracker();
+    private final Map<String,TransitionResults> transitionResults=new HashMap<>();
     private volatile long latestFocusRequest;
     private final Map<JButton,String[]> compactButtons = new LinkedHashMap<>();
     private final DefaultListModel<SetlistRow> setlistSongsModel = new DefaultListModel<>();
@@ -85,6 +88,13 @@ public final class ConductorFrame extends JFrame {
     private final CardLayout songsCardLayout = new CardLayout();
     private final JPanel songsCards = new JPanel(songsCardLayout);
     private boolean setlistView;
+    private final JPanel transitionButtons = new JPanel(new GridLayout(1,3,3,0));
+    private int loadedSetlistIndex = -1;
+    private boolean setlistLoading;
+    private Map<Integer,String> loadedSetlistInstruments=Map.of();
+    private Map<String,SongEquipPlanner.PlannedInstrument> loadedCharacterInstruments=Map.of();
+    private String transitionToken;
+    private Map<String,SetlistTransition.Requirement> transitionPlan=Map.of();
     private final java.util.concurrent.atomic.AtomicLong setlistNavigationRevision = new java.util.concurrent.atomic.AtomicLong();
     private record SetlistRow(int index,ConductorSetlist.Entry entry) {
         @Override public String toString() {
@@ -118,12 +128,13 @@ public final class ConductorFrame extends JFrame {
         Thread t = new Thread(r,"conductor-ui-worker"); t.setDaemon(true); return t;
     });
     public ConductorFrame(Options options, GameBackend backend, LocalAgent agent, BandClient client, BandServer server, ProfileStore profiles) {
-        super("LOTRO Conductor 0.12.15 — " + options.nodeName() + (options.local() ? " [LOCAL]" : options.host() ? " [HOST]" : " [AGENT]"));
+        super("LOTRO Conductor 0.12.18 — " + options.nodeName() + (options.local() ? " [LOCAL]" : options.host() ? " [HOST]" : " [AGENT]"));
         this.options = options; this.backend = backend; this.agent = agent; this.client = client; this.server = server; this.profiles = profiles;
         try { this.settings = new SettingsStore(profiles.path().resolveSibling("settings.properties")); }
         catch (IOException e) { throw new IllegalStateException("Cannot load Conductor settings: " + e.getMessage(), e); }
         backend.setChatTiming(settings.chatTiming());
         backend.setChatPastePolicy(settings.pastePolicy());
+        agent.setNativeSongBookSync(settings.nativeSongBookSync());
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
         addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent e) { shutdown(); }
@@ -275,13 +286,27 @@ public final class ConductorFrame extends JFrame {
             @Override public Component getListCellRendererComponent(JList<?> list, Object value, int index,
                     boolean selected,boolean focus) {
                 super.getListCellRendererComponent(list,value,index,selected,focus);
-                if(value instanceof CharacterInfo c)setText(c.name()+" ("+c.computer()+")");
+                if(value instanceof CharacterInfo c)setText(c.name()+" ("+c.computer()+")"+(unassignedForSong.contains(c.key())?" — out":""));
                 return this;
             }
         };
         musicCharacterChoice.setRenderer(memberRenderer);
         JPanel top = new JPanel(new BorderLayout());
-        top.add(actions,BorderLayout.NORTH);
+        JPanel actionRows=new JPanel(new BorderLayout(0,3));
+        actionRows.add(actions,BorderLayout.NORTH);
+        JButton same=compactButton("Sync unchanged instruments","Sync Same");
+        same.setToolTipText("Sync only assigned characters whose last successful Equip matches this song");
+        same.addActionListener(e -> dispatchTransition(SetlistTransition.SYNC_SAME)); transitionButtons.add(same);
+        JButton changeMusic=compactButton("/music switching characters","/music Switch");
+        changeMusic.setToolTipText("Toggle /music only for this transition's fixed switching cohort, including the leader if switching");
+        changeMusic.addActionListener(e -> dispatchTransition(SetlistTransition.MUSIC_SWITCH)); transitionButtons.add(changeMusic);
+        JButton changed=compactButton("Sync changed instruments","Sync Changed");
+        changed.setToolTipText("Sync the original switching cohort after their required Equip has succeeded");
+        changed.addActionListener(e -> dispatchTransition(SetlistTransition.SYNC_SWITCHED)); transitionButtons.add(changed);
+        transitionButtons.setVisible(true);
+        for(Component button:transitionButtons.getComponents())button.setEnabled(false);
+        actionRows.add(transitionButtons,BorderLayout.CENTER);
+        top.add(actionRows,BorderLayout.NORTH);
         JPanel current = new JPanel(new BorderLayout(8,0));
         current.add(songLabel,BorderLayout.CENTER);
         JLabel safety = new JLabel("Commands sent; readiness appears when SongBook confirms.");
@@ -339,6 +364,13 @@ public final class ConductorFrame extends JFrame {
             if(e.getValueIsAdjusting() || updatingSetlist) return;
             SetlistRow row=setlistSongs.getSelectedValue();
             if(row!=null)openSetlistSong(row.index());
+            else updateTransitionControls();
+        });
+        setlistSongs.addMouseListener(new MouseAdapter() {
+            @Override public void mouseClicked(MouseEvent e) {
+                if(e.getClickCount()==2 && setlistSongs.getSelectedValue()!=null && !setlistLoading && transitionToken!=null)
+                    openSetlistSong(setlistSongs.getSelectedValue().index(),false);
+            }
         });
         songsCards.add(new JScrollPane(setlistSongs),"setlist");
         songsPanel.add(songsCards,BorderLayout.CENTER);
@@ -391,6 +423,12 @@ public final class ConductorFrame extends JFrame {
             if (e.getValueIsAdjusting() || updatingMusicLists) return;
             Path selected = musicSongs.getSelectedValue();
             if (selected != null && Files.isRegularFile(selected)) loadSong(selected);
+        });
+        musicSongs.addMouseListener(new MouseAdapter() {
+            @Override public void mouseClicked(MouseEvent e) {
+                if(e.getClickCount()==2 && !setlistView && !ordinarySongLoading && transitionToken!=null
+                        && musicSongs.getSelectedValue()!=null)loadSong(musicSongs.getSelectedValue());
+            }
         });
         searchSidebar.setBorder(BorderFactory.createTitledBorder("Search"));
         searchSidebar.setLayout(new BoxLayout(searchSidebar,BoxLayout.Y_AXIS));
@@ -454,6 +492,12 @@ public final class ConductorFrame extends JFrame {
         JButton assign = compactButton("Assign selected part", "Assign");
         assign.addActionListener(e -> assignSongPart());
         chooser.add(assign);
+        JButton unassign=compactButton("Unassign","−");
+        unassign.setToolTipText("Remove the chosen player from this song; auto-assignment will leave them out until you manually assign them or load another song.");
+        unassign.getAccessibleContext().setAccessibleName("Unassign selected player");
+        unassign.addActionListener(e -> unassignSongPlayer());
+        unassign.setEnabled(options.host());
+        chooser.add(unassign);
         assign.setToolTipText("Assign the selected track to this character; replaces their prior part");
         JPanel assignAndCustom = new JPanel(new BorderLayout(4,0));
         assignAndCustom.add(chooser,BorderLayout.WEST);
@@ -558,7 +602,7 @@ public final class ConductorFrame extends JFrame {
         });
         JCheckBox autoEquip = new JCheckBox("Send mapped quickslot keys when selecting a setlist song (all connected computers)",settings.autoEquipSetlist());
         autoEquip.addActionListener(e -> {
-            try {settings.setAutoEquipSetlist(autoEquip.isSelected());}
+            try {settings.setAutoEquipSetlist(autoEquip.isSelected()); updateTransitionControls();}
             catch(IOException ex){error("Cannot save auto-equip setting: "+ex.getMessage());}
         });
         JCheckBox skipRepeatEquip = new JCheckBox("Equip: skip characters whose last successful quickslot was the same instrument",settings.skipUnchangedEquip());
@@ -688,6 +732,18 @@ public final class ConductorFrame extends JFrame {
         pasteNote.setForeground(Color.GRAY);
         noteLabels.put(pasteNote, "Paste retries a busy clipboard and logs the reason for typing fallback. Preserve protects rich clipboard content and restores text where possible. If unchecked, the last pasted command replaces the clipboard. No game acknowledgment.");
         addSettingLine(controls, pasteNote);
+        JCheckBox nativeSync=new JCheckBox("Native SongBook sync + sync info (experimental; local)",settings.nativeSongBookSync());
+        addSettingLine(controls,nativeSync);
+        nativeSync.setToolTipText("Requires the bundled SongBook3 1.25.5 bridge patch in each client. Keep game windows visible; no fallback after a failed click.");
+        nativeSync.addActionListener(e -> {
+            try { settings.setNativeSongBookSync(nativeSync.isSelected()); agent.setNativeSongBookSync(nativeSync.isSelected()); }
+            catch(IOException ex) { nativeSync.setSelected(settings.nativeSongBookSync()); error("Cannot save native sync: "+ex.getMessage()); }
+        });
+        JLabel nativeNote=new JLabel();
+        nativeNote.setForeground(Color.GRAY);
+        nativeNote.setFont(nativeNote.getFont().deriveFont(Font.PLAIN,11f));
+        noteLabels.put(nativeNote,"Optional two quickslot clicks from the game itself. Requires SongBook3 1.25.5 patch, visible game, fellowship/raid chat. Disable for ordinary typed sync.");
+        addSettingLine(controls,nativeNote);
         JButton resetEquipHistory = new JButton("Reset remembered Equip shortcuts (all computers)");
         resetEquipHistory.setToolTipText("Clear each agent's last successful Equip command. Next Equip can send the shortcut again.");
         resetEquipHistory.setEnabled(options.host());
@@ -714,7 +770,7 @@ public final class ConductorFrame extends JFrame {
         String[] notes={
             "Identification wait is 15–600 seconds (default 120); change it on This computer.",
             "Equip can skip unchanged instrument shortcuts when enabled. History is based on successful input, not bridge reports; manual in-game changes are unknown.",
-            "Auto-equip sends mapped quickslots without /music toggles. Follow sends Select fellow 2 then /follow.",
+            "Auto-equip sends mapped quickslots without /music toggles. Turn it OFF for staged transitions in setlist mode. Follow sends Select fellow 2 then /follow.",
             "Assign All prefers the last synced instrument; confirmation settings never disable window checks or command validation."
         };
         for(String text:notes) {
@@ -935,11 +991,65 @@ public final class ConductorFrame extends JFrame {
     }
     private void switchSetlistView(boolean showSetlist) {
         if(showSetlist && importedSetlist==null) { log("Import a Planner setlist first"); return; }
+        boolean wasSetlist=setlistView;
         setlistView=showSetlist;
         songsCardLayout.show(songsCards,showSetlist?"setlist":"library");
         folderLocation.setText(showSetlist?"Folders — library (switch back to browse)":"Folders");
         songLocation.setText(showSetlist?"Setlist: "+importedSetlist.name()+" ("+setlistSongsModel.size()+")":"Songs — click to load");
+        if(wasSetlist!=showSetlist) {
+            setlistNavigationRevision.incrementAndGet();
+            if(setlistLoading)songSelectionRevision.incrementAndGet();
+            clearSetlistSelection();
+        }
         if(!showSetlist) updateMusicLists();
+        else if(!wasSetlist && setlistSongs.getSelectedValue()!=null)
+            openSetlistSong(setlistSongs.getSelectedValue().index(),false);
+        updateTransitionControls();
+    }
+    private void clearSetlistSelection() {
+        loadedSetlistIndex=-1;
+        loadedSetlistInstruments=Map.of();
+        loadedCharacterInstruments=Map.of();
+        setlistLoading=false;
+        transitionToken=null;
+        transitionPlan=Map.of();
+        updateTransitionControls();
+    }
+    private boolean hasLoadedSetlistSelection() {
+        SetlistRow row=setlistSongs.getSelectedValue();
+        return setlistView && !setlistLoading && loadedSetlistIndex>=0 && row!=null
+                && row.index()==loadedSetlistIndex && song!=null;
+    }
+    private boolean transitionSongAvailable() {
+        return song!=null && !setlistLoading && !ordinarySongLoading
+                && (!setlistView || hasLoadedSetlistSelection());
+    }
+    private Map<Integer,String> activeTrackInstruments() {
+        return hasLoadedSetlistSelection()?loadedSetlistInstruments:Map.of();
+    }
+    private Map<String,SongEquipPlanner.PlannedInstrument> activeCharacterInstruments() {
+        return hasLoadedSetlistSelection()?loadedCharacterInstruments:Map.of();
+    }
+    private void updateTransitionControls() {
+        transitionButtons.setVisible(true);
+        boolean enabled=options.host() && transitionSongAvailable() && !(setlistView && settings.autoEquipSetlist());
+        String disabledReason=setlistView && settings.autoEquipSetlist()
+                ? "Turn off automatic setlist Equip in Settings to use staged transitions."
+                : "Select a song on the host. Unknown instrument history requires a switch.";
+        for(Component child:transitionButtons.getComponents()) {
+            child.setEnabled(enabled);
+            if(child instanceof JButton button) {
+                String original=(String)button.getClientProperty("transition.tooltip");
+                if(original==null) {
+                    original=button.getToolTipText();
+                    button.putClientProperty("transition.tooltip",original);
+                }
+                button.setToolTipText(enabled?original:disabledReason);
+            }
+        }
+        transitionButtons.setToolTipText(disabledReason);
+        transitionButtons.revalidate();
+        transitionButtons.repaint();
     }
     private void refreshSetlistRows() {
         if(importedSetlist==null)return;
@@ -957,17 +1067,40 @@ public final class ConductorFrame extends JFrame {
                 if(setlistSongsModel.get(i).index()==selected) {setlistSongs.setSelectedIndex(i); break;}
         } finally {updatingSetlist=false;}
         if(setlistView) songLocation.setText("Setlist: "+importedSetlist.name()+" ("+setlistSongsModel.size()+")");
+        updateTransitionControls();
     }
 
     private void assignSongPart() {
         CharacterInfo c = (CharacterInfo)musicCharacterChoice.getSelectedItem();
         Music.Part part = songPartsList.getSelectedValue();
-        if (song == null || c == null || part == null) { log("Select a song, part and character to assign"); return; }
+        if (song == null || ordinarySongLoading || setlistLoading || c == null || part == null) { log("Select a song, part and character to assign"); return; }
         int currentIndex=musicCharacterChoice.getSelectedIndex();
+        unassignedForSong.remove(c.key());
         assignments.put(c.key(),part.id()); refreshTable();
         int next=nextUnassignedCharacterIndex(currentIndex);
         if(next >= 0)musicCharacterChoice.setSelectedIndex(next);
         log("Assigned " + c.name() + " => X:" + part.id());
+    }
+    private void unassignSongPlayer() {
+        CharacterInfo member=(CharacterInfo)musicCharacterChoice.getSelectedItem();
+        if(song==null || ordinarySongLoading || setlistLoading || member==null){log("Choose a song and player to unassign");return;}
+        Integer previous=assignments.get(member.key());
+        if(previous==null){log(member.name()+" has no assigned part on this song");return;}
+        if(!confirmAction("Remove "+member.name()+" from X:"+previous+" for this song? No game input will be sent.",
+                "Unassign player",JOptionPane.QUESTION_MESSAGE))return;
+        assignments.remove(member.key());
+        unassignedForSong.add(member.key());
+        // Removing a member leaves the remaining cohorts intact; adding or
+        // changing an assignment after staging has started requires a restart.
+        if(transitionToken!=null) {
+            Map<String,SetlistTransition.Requirement> remaining=new HashMap<>(transitionPlan);
+            remaining.remove(member.key()); transitionPlan=Map.copyOf(remaining);
+        }
+        refreshTable();
+        log("Unassigned "+member.name()+" from X:"+previous+" for this song; auto-assignment will skip them.");
+    }
+    static List<CharacterInfo> assignmentCandidates(List<CharacterInfo> members,Set<String> excluded) {
+        return members.stream().filter(c->!excluded.contains(c.key())).toList();
     }
     /** Advance to the next musician without an assigned track; wrap once, otherwise retain selection. */
     private int nextUnassignedCharacterIndex(int afterIndex) {
@@ -1058,8 +1191,8 @@ public final class ConductorFrame extends JFrame {
         return (CharacterInfo) leaderChoice.getSelectedItem();
     }
     private void applyAutoSuggestions() {
-        if (!settings.autoAcceptMatches() || song == null) return;
-        List<CharacterInfo> withLocal = mergeLocalInstruments(roster,Map.of());
+        if (!settings.autoAcceptMatches() || song == null || (setlistView && loadedSetlistIndex>=0) || setlistLoading || ordinarySongLoading || transitionToken!=null) return;
+        List<CharacterInfo> withLocal = assignmentCandidates(mergeLocalInstruments(roster,Map.of()),unassignedForSong);
         if(withLocal.stream().anyMatch(c->!availableQuickslots().containsKey(c.key())))return;
         Map<String,Integer> proposal = QuickslotAssigner.assignWithCapabilities(song.parts(),withLocal,availableQuickslots(),assignments,lastSyncedInstruments);
         if (!proposal.isEmpty()) {
@@ -1365,6 +1498,12 @@ public final class ConductorFrame extends JFrame {
             try {
                 ConductorSetlist loaded=ConductorSetlist.read(file);
                 SwingUtilities.invokeLater(() -> {
+                    setlistNavigationRevision.incrementAndGet();
+                    songSelectionRevision.incrementAndGet();
+                    clearSetlistSelection();
+                    ordinarySongLoading=false;
+                    updatingSetlist=true;
+                    try {setlistSongs.clearSelection();} finally {updatingSetlist=false;}
                     importedSetlist=loaded;
                     refreshSetlistRows();
                     switchSetlistView(true);
@@ -1374,62 +1513,77 @@ public final class ConductorFrame extends JFrame {
             }catch(Exception e){error("Setlist import: "+e.getMessage());}
         });
     }
-    private void openSetlistSong(int index) {
+    private void openSetlistSong(int index) {openSetlistSong(index,true);}
+    private void openSetlistSong(int index,boolean allowAutoEquip) {
         ConductorSetlist setlist=importedSetlist;
-        if(setlist==null || index<0 || index>=setlist.songs().size())return;
+        if(!setlistView || setlist==null || index<0 || index>=setlist.songs().size())return;
         long navigation=setlistNavigationRevision.incrementAndGet();
+        long revision=songSelectionRevision.incrementAndGet();
+        clearSetlistSelection();
+        ordinarySongLoading=false;
+        setlistLoading=true;
+        updateTransitionControls();
         ConductorSetlist.Entry entry=setlist.songs().get(index);
+        List<CharacterInfo> snapshot=List.copyOf(roster);
         workers.submit(() -> {
             try {
                 Path abc=setlist.fileFor(options.musicDir(),entry);
-                Music.Song selected=Music.read(options.musicDir(),abc);
-                Map<String,Integer> plan=setlist.assignmentsFor(entry,roster,selected);
-                List<String> instrumentWarnings=new ArrayList<>();
+                Music.Song loaded=Music.read(options.musicDir(),abc);
+                Music.Song selected=libraryIndex==null?loaded:libraryIndex.addTrackInstruments(loaded);
+                Map<String,Integer> plan=setlist.assignmentsFor(entry,snapshot,selected);
+                Map<Integer,String> explicitInstruments=new HashMap<>();
+                // Shared tracks may have different explicit instruments for different
+                // players. Only an unambiguous track hint is a fallback for manual reassignment.
+                Map<String,SongEquipPlanner.PlannedInstrument> perCharacter=new HashMap<>();
+                Set<Integer> conflictingTracks=new HashSet<>();
                 for(ConductorSetlist.Assignment part:entry.parts()) {
-                    CharacterInfo member=roster.stream().filter(c->c.name().equalsIgnoreCase(part.character())).findFirst().orElse(null);
-                    if(member!=null && !part.instrument().isBlank() &&
-                            !member.instrument().equalsIgnoreCase(part.instrument()))
-                        instrumentWarnings.add(member.name()+" needs "+part.instrument()+" (reports "+member.instrument()+")");
+                    if(part.instrument().isBlank())continue;
+                    String prior=explicitInstruments.putIfAbsent(part.trackId(),part.instrument());
+                    if(prior!=null && !prior.equalsIgnoreCase(part.instrument()))conflictingTracks.add(part.trackId());
+                    snapshot.stream().filter(c->c.name().equalsIgnoreCase(part.character())).findFirst().ifPresent(c->
+                        perCharacter.put(c.key(),new SongEquipPlanner.PlannedInstrument(part.trackId(),part.instrument())));
                 }
+                for(Integer track:conflictingTracks)explicitInstruments.remove(track);
                 SwingUtilities.invokeLater(() -> {
-                    if(navigation!=setlistNavigationRevision.get())return;
-                    Map<Integer,String> explicitInstruments=new HashMap<>();
-                    for(ConductorSetlist.Assignment part:entry.parts())
-                        if(!part.instrument().isBlank())explicitInstruments.put(part.trackId(),part.instrument());
-                    // Auto-equip must occur AFTER the asynchronous ABC load applied
-                    // this song's assignments; otherwise it could equip the prior song.
-                    loadSong(abc,plan,settings.autoEquipSetlist()
-                            ? () -> sendEquipFor(song,explicitInstruments,true) : null);
+                    if(navigation!=setlistNavigationRevision.get() || revision!=songSelectionRevision.get() || !setlistView)return;
+                    loadedSetlistIndex=index;
+                    loadedSetlistInstruments=Map.copyOf(explicitInstruments);
+                    loadedCharacterInstruments=Map.copyOf(perCharacter);
+                    setlistLoading=false;
+                    applyLoadedSong(abc,selected,plan,Map.of());
+                    updateTransitionControls();
                     log("Setlist song "+(index+1)+"/"+setlist.songs().size()+": "+selected.gamePath());
                     if(!selected.gamePath().equals(entry.gamePath()))
                         log("Legacy Planner path corrected: "+entry.gamePath()+" → "+selected.gamePath());
-                    for(String warning:instrumentWarnings)log("INSTRUMENT CHANGE: "+warning);
-
+                    if(allowAutoEquip && settings.autoEquipSetlist() && options.host())
+                        sendEquipFor(song,loadedSetlistInstruments,true);
                 });
-            }catch(Exception e){error("Setlist song not loaded: "+e.getMessage());}
+            }catch(Exception e){
+                SwingUtilities.invokeLater(() -> {
+                    if(navigation!=setlistNavigationRevision.get())return;
+                    setlistLoading=false; updateTransitionControls();
+                    error("Setlist song not loaded: "+e.getMessage());
+                });
+            }
         });
     }
     /** Unified equip for an ordinary ABC or Planner song, regardless of computer.
      * Each target resolves the instrument on its own node and validates its window.
      * The command is fire-and-forget; RESULT indicates input sent, not equipment state. */
     private void equipCurrentSong() {
+        if(setlistLoading || ordinarySongLoading){log("Wait for the song to finish loading");return;}
         Music.Song current=song;
         if(current==null){log("Choose a song before equipping instruments");return;}
-        Map<Integer,String> plannedInstruments=new HashMap<>();
-        SetlistRow row=setlistSongs.getSelectedValue();
-        if(importedSetlist!=null && row!=null) {
-            try {
-                Path planned=importedSetlist.fileFor(options.musicDir(),row.entry());
-                if(planned.equals(current.file()))
-                    for(ConductorSetlist.Assignment part:row.entry().parts())
-                        if(!part.instrument().isBlank())plannedInstruments.put(part.trackId(),part.instrument());
-            }catch(IOException ignored) { /* ordinary ABC browsing must still work */ }
+        if(transitionSongAvailable() && transitionToken!=null) {
+            dispatchTransition(SetlistTransition.EQUIP_SWITCH);
+            return;
         }
-        sendEquipFor(current,plannedInstruments,false);
+        sendEquipFor(current,hasLoadedSetlistSelection()?loadedSetlistInstruments:Map.of(),false);
     }
     private void sendEquipFor(Music.Song current, Map<Integer,String> plannedInstruments, boolean automatic) {
         SongEquipPlanner.NetworkPlan plan=SongEquipPlanner.planNetwork(current,
-                Map.copyOf(assignments),List.copyOf(roster),plannedInstruments);
+                Map.copyOf(assignments),List.copyOf(roster),plannedInstruments,
+                hasLoadedSetlistSelection()?loadedCharacterInstruments:Map.of());
         for(String warning:plan.warnings())log("Equip: "+warning);
         if(plan.targets().isEmpty()){log("No assigned parts have recognizable instruments");return;}
         if(!automatic && !confirmAction("Send saved instrument quickslots to "+plan.targets().size()+
@@ -1441,16 +1595,6 @@ public final class ConductorFrame extends JFrame {
                 .map(target -> new PendingAction(target.musician(),equipAction,target.instrument(),"", ""))
                 .toList());
         log("Equip requested for "+plan.targets().size()+" musician(s); check per-window results");
-    }
-    private void equipSelectedSetlist(boolean automatic) {
-        // Selected setlist song already populates the Music tab assignments and song.
-        // Do not rely on any local-only code path or stale status-file snapshot.
-        if(song==null)return;
-        Map<Integer,String> explicit=new HashMap<>();
-        SetlistRow row=setlistSongs.getSelectedValue();
-        if(row!=null)for(ConductorSetlist.Assignment part:row.entry().parts())
-            if(!part.instrument().isBlank())explicit.put(part.trackId(),part.instrument());
-        sendEquipFor(song,explicit,automatic);
     }
     private void refreshProfiles() {
         Object selected=savedProfiles.getSelectedItem();
@@ -1481,43 +1625,48 @@ public final class ConductorFrame extends JFrame {
         try { profiles.forget(name); refreshProfiles(); log("Forgot saved details for " + name); }
         catch (IOException e) { error("Cannot forget profile: " + e.getMessage()); }
     }
-    private void loadSong(Path path) { loadSong(path, null); }
+    private void loadSong(Path path) { loadSong(path,null); }
     private void loadSong(Path path, Map<String,Integer> restoredAssignments) {
-        loadSong(path,restoredAssignments,null);
-    }
-    private void loadSong(Path path, Map<String,Integer> restoredAssignments, Runnable afterLoaded) {
+        setlistNavigationRevision.incrementAndGet();
+        clearSetlistSelection();
+        ordinarySongLoading=true; updateTransitionControls();
         long revision = songSelectionRevision.incrementAndGet();
         workers.submit(() -> {
             try {
-                Music.Song loaded = Music.read(options.musicDir(), path);
-                Music.Song selected = libraryIndex == null ? loaded : libraryIndex.addTrackInstruments(loaded);
-                // Read bridge files before auto-matching, even if a roster update is still in flight.
-                Map<String,String> fresh = agent.refreshBridgeSnapshots();
+                Music.Song loaded=Music.read(options.musicDir(),path);
+                Music.Song selected=libraryIndex==null?loaded:libraryIndex.addTrackInstruments(loaded);
+                Map<String,String> fresh=agent.refreshBridgeSnapshots();
                 SwingUtilities.invokeLater(() -> {
-                    if (revision != songSelectionRevision.get()) return;
-                    song = selected; assignments.clear();
-                    if (restoredAssignments != null) assignments.putAll(restoredAssignments);
-                    songPartsModel.clear();
-                    for (Music.Part part : selected.parts()) songPartsModel.addElement(part);
-                    songLabel.setText("Song: " + song.gamePath() + " (" + song.parts().size() + " parts)");
-                    songLabel.setToolTipText(song.file().toString());
-                    if (!songPartsModel.isEmpty()) songPartsList.setSelectedIndex(0);
-                    if (settings.autoAcceptMatches() && restoredAssignments == null
-                            && roster.stream().allMatch(c->availableQuickslots().containsKey(c.key()))) {
-                        Map<String,Integer> proposal = QuickslotAssigner.assignWithCapabilities(song.parts(),mergeLocalInstruments(roster,fresh),availableQuickslots(),assignments,lastSyncedInstruments);
-                        assignments.putAll(proposal);
-                        log("Auto-assigned " + proposal.size() + " parts by quickslot availability and continuity");
+                    if(revision==songSelectionRevision.get()) {
+                        ordinarySongLoading=false;
+                        applyLoadedSong(path,selected,restoredAssignments,fresh);
+                        updateTransitionControls();
                     }
-                    refreshTable();
-                    // Highlight the chosen file without causing another load event.
-                    updatingMusicLists = true;
-                    try { if (musicSongsModel.contains(path)) musicSongs.setSelectedValue(path,true); }
-                    finally { updatingMusicLists = false; }
-                    log("Loaded ABC and SHA-256 " + song.sha256());
-                    if(afterLoaded!=null)afterLoaded.run();
                 });
-            } catch (Exception ex) { error(ex.getMessage()); }
+            } catch(Exception ex) { SwingUtilities.invokeLater(()->{
+                if(revision==songSelectionRevision.get()){ordinarySongLoading=false; updateTransitionControls();error(ex.getMessage());}
+            }); }
         });
+    }
+    private void applyLoadedSong(Path path,Music.Song selected,Map<String,Integer> restoredAssignments,Map<String,String> fresh) {
+        song=selected; assignments.clear(); unassignedForSong.clear();
+        if(restoredAssignments!=null)assignments.putAll(restoredAssignments);
+        songPartsModel.clear();
+        for(Music.Part part:selected.parts())songPartsModel.addElement(part);
+        songLabel.setText("Song: "+song.gamePath()+" ("+song.parts().size()+" parts)");
+        songLabel.setToolTipText(song.file().toString());
+        if(!songPartsModel.isEmpty())songPartsList.setSelectedIndex(0);
+        if(settings.autoAcceptMatches() && restoredAssignments==null
+                && roster.stream().allMatch(c->availableQuickslots().containsKey(c.key()))) {
+            Map<String,Integer> proposal=QuickslotAssigner.assignWithCapabilities(song.parts(),mergeLocalInstruments(roster,fresh),availableQuickslots(),assignments,lastSyncedInstruments);
+            assignments.putAll(proposal);
+            log("Auto-assigned "+proposal.size()+" parts by quickslot availability and continuity");
+        }
+        refreshTable();
+        updatingMusicLists=true;
+        try {if(musicSongsModel.contains(path))musicSongs.setSelectedValue(path,true);}
+        finally {updatingMusicLists=false;}
+        log("Loaded ABC and SHA-256 "+song.sha256());
     }
     private CharacterInfo selectedMember() {
         int row = rosterTable.getSelectedRow();
@@ -1527,6 +1676,34 @@ public final class ConductorFrame extends JFrame {
         return roster.get(index);
     }
     private record PendingAction(CharacterInfo member, String kind, String path, String track, String hash) { }
+    private static final class TransitionResults {
+        final String kind;
+        final int total;
+        int sent, skipped, failed, dryRun;
+        TransitionResults(String kind,int total){this.kind=kind;this.total=total;}
+        void accept(String result) {
+            if(result.startsWith("INPUT SENT:"))sent++;
+            else if(result.startsWith("DRY-RUN:"))dryRun++;
+            else if(result.startsWith("SETLIST SKIPPED:") || result.startsWith("EQUIP SKIPPED:"))skipped++;
+            else failed++;
+        }
+        String summary() {
+            String label=switch(kind) {
+                case SetlistTransition.SYNC_SAME -> "Sync same";
+                case SetlistTransition.MUSIC_SWITCH -> "/music switchers";
+                case SetlistTransition.EQUIP_SWITCH -> "Equip switchers";
+                default -> "Sync changed";
+            };
+            return label+": "+sent+" sent, "+skipped+" skipped, "+failed+" failed"
+                    +(dryRun>0?", "+dryRun+" dry-run":"")
+                    +(total-sent-skipped-failed-dryRun>0?", "+(total-sent-skipped-failed-dryRun)+" unanswered":"")
+                    +" (input results, not game confirmation)";
+        }
+    }
+    private void recordTransitionResult(String token,String result) {
+        TransitionResults summary=transitionResults.remove(token);
+        if(summary!=null)summary.accept(result);
+    }
 
     /** Return focus to the CONTROLLING computer only, after all action results arrive.
      * Unlike the existing FOCUS game action, this never targets a LOTRO window.
@@ -1564,7 +1741,7 @@ public final class ConductorFrame extends JFrame {
         }
     }
     static boolean refocusCategory(String kind, SettingsStore preferences) {
-        return switch (kind) {
+        return switch (SetlistTransition.stateKind(kind)) {
             case "MUSIC", "EQUIP", "EQUIP_CHANGED", "SPACE" -> preferences.refocusConductorAfterMusicEquipSpace();
             case "PREPARE", "FOCUS", "EQUIP_RESET" -> false;
             default -> preferences.refocusConductorAfterOtherCommands();
@@ -1576,7 +1753,9 @@ public final class ConductorFrame extends JFrame {
         long request = ++latestFocusRequest;
         boolean focusAfter = options.host() && actions.stream()
                 .allMatch(action -> refocusCategory(action.kind(),settings));
-        if(!focusAfter) {
+        boolean selective=actions.stream().allMatch(action -> SetlistTransition.isAction(action.kind()));
+        final TransitionResults results=selective?new TransitionResults(actions.get(0).kind(),actions.size()):null;
+        if(!focusAfter && !selective) {
             for(PendingAction action:actions) sendActionRaw(action, "");
             return;
         }
@@ -1585,12 +1764,17 @@ public final class ConductorFrame extends JFrame {
         final javax.swing.Timer[] timer = new javax.swing.Timer[1];
         List<String> tokens = focusTracker.begin(actions.size(), () -> {
             if(timer[0] != null) timer[0].stop();
+            if(results!=null) {
+                transitionResults.values().removeIf(value->value==results);
+                log(results.summary());
+            }
             // An older group finishing must not steal focus from a newer command.
-            if(request == latestFocusRequest) {
+            if(focusAfter && request == latestFocusRequest) {
                 javax.swing.Timer defer = new javax.swing.Timer(120,e -> focusThisConductor(request));
                 defer.setRepeats(false); defer.start();
             }
         });
+        if(results!=null)for(String token:tokens)transitionResults.put(token,results);
         timer[0] = new javax.swing.Timer(120_000,e -> {
             int pending = 0;
             // Earlier tokens may already have acknowledged; expire the still-pending group.
@@ -1601,14 +1785,16 @@ public final class ConductorFrame extends JFrame {
                 pending = focusTracker.expire(token);
                 break;
             }
-            if(pending > 0) log("Refocus timeout: " + pending +
-                    " action(s) did not acknowledge completion; refocus skipped; inspect the development log.");
+            if(pending > 0) log("Action completion timeout: " + pending +
+                    " action(s) did not acknowledge completion; inspect the development log.");
         });
         timer[0].setRepeats(false);
         timer[0].start();
         for(int i=0;i<actions.size();i++) {
-            if(!sendActionRaw(actions.get(i),tokens.get(i)))
+            if(!sendActionRaw(actions.get(i),tokens.get(i))) {
+                recordTransitionResult(tokens.get(i),"FAILED: dispatch");
                 focusTracker.complete(tokens.get(i));
+            }
         }
     }
     private boolean sendActionRaw(PendingAction action, String correlation) {
@@ -1644,14 +1830,14 @@ public final class ConductorFrame extends JFrame {
         log("Space requested for "+roster.size()+" registered window(s)");
     }
     private void suggestParts() {
-        if (song == null) { error("Load an ABC song first"); return; }
+        if (song == null || ordinarySongLoading || setlistLoading) { error("Load an ABC song first"); return; }
         Music.Song requestedSong = song;
         workers.submit(() -> {
             // Refresh every local bridge report file before evaluating any candidates.
             Map<String,String> fresh = agent.refreshBridgeSnapshots();
             SwingUtilities.invokeLater(() -> {
-                if (song != requestedSong) { log("Song changed while checking instruments; retry suggestions"); return; }
-                List<CharacterInfo> snapshot = mergeLocalInstruments(roster,fresh);
+                if (song != requestedSong || ordinarySongLoading || setlistLoading) { log("Song changed while checking instruments; retry suggestions"); return; }
+                List<CharacterInfo> snapshot = assignmentCandidates(mergeLocalInstruments(roster,fresh),unassignedForSong);
                 List<String> missing=snapshot.stream()
                         .filter(c->!availableQuickslots().containsKey(c.key()))
                         .map(c->c.name()+" ("+c.computer()+")").toList();
@@ -1674,16 +1860,13 @@ public final class ConductorFrame extends JFrame {
                 }
                 if (!settings.autoAcceptMatches() && !confirmAction(details.toString(),
                         "Quickslot-based assignments",JOptionPane.QUESTION_MESSAGE)) return;
-                assignments.putAll(suggestions);
+                suggestions.forEach((key,track)->{if(!unassignedForSong.contains(key))assignments.put(key,track);});
                 refreshTable();
                 log("Assigned " + suggestions.size() + " parts by saved quickslot, prioritizing previous instruments");
             });
         });
     }
-    private void dispatchParts(String kind) {
-        if (song == null) { error("Load an ABC song first"); return; }
-        List<CharacterInfo> assigned = roster.stream().filter(c -> assignments.containsKey(c.key())).toList();
-        if (assigned.isEmpty()) { error("Assign at least one track in the Music tab first"); return; }
+    private boolean approvePartDispatch(List<CharacterInfo> assigned) {
         List<SharedTrackApproval.Conflict> overlaps = SharedTrackApproval.conflicts(song,assignments,roster);
         // Deliberate doubled parts are supported, but are NEVER silently accepted.
         // This one-time approval still appears if ordinary confirmations are disabled.
@@ -1698,7 +1881,7 @@ public final class ConductorFrame extends JFrame {
             int decision = JOptionPane.showOptionDialog(this, new JScrollPane(details),
                     "Shared ABC parts — approval required", JOptionPane.DEFAULT_OPTION,
                     JOptionPane.WARNING_MESSAGE, null, choices, choices[1]);
-            if (decision != 0) { log("Shared-track action cancelled"); return; }
+            if (decision != 0) { log("Shared-track action cancelled"); return false; }
             sharedTrackApproval.approve(song,assignments,roster);
             songPartsList.repaint();
             log("Approved intentional shared ABC parts for this song and current assignments");
@@ -1706,39 +1889,85 @@ public final class ConductorFrame extends JFrame {
         long covered = assigned.stream().map(c -> assignments.get(c.key())).distinct().count();
         if (covered < song.parts().size()) {
             if (!confirmAction("Only " + covered + " of " + song.parts().size() +
-                " distinct ABC parts are assigned. Continue?", "Unfilled parts", JOptionPane.WARNING_MESSAGE)) return;
+                " distinct ABC parts are assigned. Continue?", "Unfilled parts", JOptionPane.WARNING_MESSAGE)) return false;
         }
+        return true;
+    }
+    /** Initiate or reuse one stable cohort across all agents. Each agent freezes
+     * membership BEFORE any transition input and keeps that group after Equip. */
+    private void dispatchTransition(String kind) {
+        if(!options.host() || !transitionSongAvailable()) {log("Select a loaded song first");return;}
+        if(setlistView && settings.autoEquipSetlist()){log("Turn off automatic setlist Equip in Settings before using staged transitions");return;}
+        List<CharacterInfo> assigned=roster.stream().filter(c->assignments.containsKey(c.key())).toList();
+        if(assigned.isEmpty()){log("Assign musicians first");return;}
+        SongEquipPlanner.NetworkPlan plan=SongEquipPlanner.planNetwork(song,Map.copyOf(assignments),
+                List.copyOf(roster),activeTrackInstruments(),activeCharacterInstruments());
+        if(!plan.warnings().isEmpty() || plan.targets().size()!=assigned.size() || assignments.size()!=assigned.size()){
+            error("Cannot split this transition: "+String.join("; ",plan.warnings())
+                    +"\nCheck that all assigned characters are connected and assigned a recognizable instrument.");
+            return;
+        }
+        Map<String,SetlistTransition.Requirement> requirements=new LinkedHashMap<>();
+        try {
+            for(SongEquipPlanner.Target target:plan.targets())
+                requirements.put(target.musician().key(),new SetlistTransition.Requirement(assignments.get(target.musician().key()),target.instrument()));
+        }catch(IllegalArgumentException ex){error(ex.getMessage());return;}
+        if(transitionToken!=null && !transitionPlan.equals(requirements)) {
+            error("Assignments changed during this transition. Double-click the selected song to reload and start a new transition; check current instruments and music modes first.");
+            return;
+        }
+        if(SetlistTransition.isSync(kind) && !approvePartDispatch(assigned))return;
+        String description=switch(kind) {
+            case SetlistTransition.SYNC_SAME -> "Sync the characters whose remembered instrument is already correct";
+            case SetlistTransition.MUSIC_SWITCH -> "Toggle /music for this transition's switching characters only";
+            case SetlistTransition.EQUIP_SWITCH -> "Equip only this transition's switching characters";
+            default -> "Sync this transition's switched characters only";
+        };
+        if(!confirmAction(description+"?\nUnknown Equip history counts as switching. This is remembered input, not verified game equipment or music mode.",
+                "Song transition",JOptionPane.QUESTION_MESSAGE))return;
+        if(transitionToken==null) {
+            transitionToken=UUID.randomUUID().toString();
+            transitionPlan=Map.copyOf(requirements);
+        }
+        List<PendingAction> actions=assigned.stream().map(c->new PendingAction(c,kind,song.gamePath(),
+                requirements.get(c.key()).encode(transitionToken),song.sha256())).toList();
+        sendActions(actions);
+        log(description+" — "+assigned.size()+" assigned windows checked on their owning computers; inspect results for sent/skipped/failed.");
+        if(SetlistTransition.isSync(kind)) {
+            rememberSyncRequest(assigned,activeTrackInstruments());
+            refocusLeaderAfterPrepare();
+        }
+    }
+    private void dispatchParts(String kind) {
+        if(setlistLoading || ordinarySongLoading){log("Wait for the song to finish loading");return;}
+        if (song == null) { error("Load an ABC song first"); return; }
+        List<CharacterInfo> assigned = roster.stream().filter(c -> assignments.containsKey(c.key())).toList();
+        if (assigned.isEmpty()) { error("Assign at least one track in the Music tab first"); return; }
+        if (!approvePartDispatch(assigned))return;
         if (!confirmAction("Send " + kind + " to " + assigned.size() + " registered characters?\n" +
                 (options.live() ? "This will focus game windows and type chat commands." : "DRY-RUN: no game input."),
                 kind.equals("SELECT") ? "Select SongBook parts" : "Prepare band", JOptionPane.QUESTION_MESSAGE)) return;
-        if (kind.equals("PREPARE")) {
-            lastSyncedInstruments.clear();
-            for (CharacterInfo c : assigned) {
-                int id=assignments.get(c.key());
-                for (Music.Part part : song.parts()) if(part.id()==id) {
-                    String required=InstrumentMatcher.requiredInstrument(part.title());
-                    if(required!=null) lastSyncedInstruments.put(c.key(),required);
-                    break;
-                }
-            }
-            lastPreparedSong = song;
-            lastPreparedAssignments = Map.copyOf(assignments);
-            lastPreparedLink.setEnabled(true);
-            lastPreparedLink.setToolTipText("Return to last Sync All request: " + song.gamePath());
-        }
+        if(kind.equals("PREPARE"))rememberSyncRequest(assigned,hasLoadedSetlistSelection()?loadedSetlistInstruments:Map.of());
         sendActions(assigned.stream().map(c -> new PendingAction(c,kind,
                 song.gamePath(),Integer.toString(assignments.get(c.key())),song.sha256())).toList());
-        if (kind.equals("PREPARE") && settings.refocusLeaderAfterSync()) {
-            CharacterInfo leader = chosenLeader();
-            if (leader == null || roster.stream().noneMatch(c -> c.key().equals(leader.key()))) {
-                log("Cannot refocus leader after Sync All: select a registered leader.");
-            } else {
-                // Sent AFTER every prepare request. The owning agent's single-threaded
-                // input queue runs FOCUS after any earlier PREPAREs on that computer.
-                // Other computers cannot steal local focus from the leader's computer.
-                sendAction(leader,"FOCUS","","","");
-            }
-        }
+        if(kind.equals("PREPARE"))refocusLeaderAfterPrepare();
+    }
+    private void rememberSyncRequest(List<CharacterInfo> assigned,Map<Integer,String> explicit) {
+        lastSyncedInstruments.clear();
+        for(SongEquipPlanner.Target member:SongEquipPlanner.planNetwork(song,assignments,assigned,explicit,
+                hasLoadedSetlistSelection()?loadedCharacterInstruments:Map.of()).targets())
+            lastSyncedInstruments.put(member.musician().key(),member.instrument());
+        lastPreparedSong=song;
+        lastPreparedAssignments=Map.copyOf(assignments);
+        lastPreparedLink.setEnabled(true);
+        lastPreparedLink.setToolTipText("Return to last sync request: "+song.gamePath());
+    }
+    private void refocusLeaderAfterPrepare() {
+        if(!settings.refocusLeaderAfterSync())return;
+        CharacterInfo leader=chosenLeader();
+        if(leader==null || roster.stream().noneMatch(c->c.key().equals(leader.key())))
+            log("Cannot refocus leader after sync: select a registered leader.");
+        else sendAction(leader,"FOCUS","","","");
     }
     private void startLeader(CharacterInfo c) {
         if (c == null) { log("Choose a registered leader first"); return; }
@@ -1805,7 +2034,10 @@ public final class ConductorFrame extends JFrame {
                         if(message.fields().size() != 4 && message.fields().size() != 5)
                             throw new IOException("Invalid completion event");
                         log("RESULT from " + message.at(0) + "/" + message.at(1) + ": " + message.at(2) + " — " + message.at(3));
-                        if(message.fields().size() == 5) focusTracker.complete(message.at(4));
+                        if(message.fields().size() == 5) {
+                            recordTransitionResult(message.at(4),message.at(2));
+                            focusTracker.complete(message.at(4));
+                        }
                     }
                     case "ERROR" -> error("Band host: " + message.at(0));
                     case "WELCOME" -> log("Authenticated to the band host");
@@ -1856,6 +2088,7 @@ public final class ConductorFrame extends JFrame {
         try { client.close(); } catch (Exception ignored) { }
         try { if (server != null) server.close(); } catch (Exception ignored) { }
         focusTracker.clear();
+        transitionResults.clear();
         loginPanel.close(); agent.close(); workers.shutdownNow(); dispose();
         System.exit(0);
     }

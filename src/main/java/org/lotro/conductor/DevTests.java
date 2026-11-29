@@ -48,6 +48,7 @@ public final class DevTests {
         conductorRefocusAfterCommands();
         conductorX11RaiseSafety();
         compactUiAndWorkflow();
+        nativeSongBookSync();
         System.out.println("PASS — " + checks + " assertions; network/X11/bridge, quickslots, leader/conductor raise, and truthful command states");
     }
     /** Focus requests are allowed only through an authenticated coordinator and
@@ -167,14 +168,14 @@ public final class DevTests {
             SettingsStore restored = new SettingsStore(config);
             check(restored.refocusConductorAfterMusicEquipSpace() && !restored.refocusConductorAfterOtherCommands(),
                     "primary-action focus preference persists separately");
-            for(String kind : List.of("MUSIC","EQUIP","EQUIP_CHANGED","SPACE"))
+            for(String kind : List.of("MUSIC","EQUIP","EQUIP_CHANGED","SPACE",SetlistTransition.MUSIC_SWITCH,SetlistTransition.EQUIP_SWITCH))
                 check(ConductorFrame.refocusCategory(kind,restored),kind+" is in primary-action focus group");
             check(!ConductorFrame.refocusCategory("FOLLOW",restored),"other actions still excluded");
             prefs.setRefocusConductorAfterOtherCommands(true);
             restored = new SettingsStore(config);
             for(String kind : List.of("START","FOLLOW","CUSTOM","SELECT","REPORT"))
                 check(ConductorFrame.refocusCategory(kind,restored),kind+" is in other-command focus group");
-            for(String kind : List.of("PREPARE","FOCUS","EQUIP_RESET"))
+            for(String kind : List.of("PREPARE","FOCUS","EQUIP_RESET",SetlistTransition.SYNC_SAME,SetlistTransition.SYNC_SWITCHED))
                 check(!ConductorFrame.refocusCategory(kind,restored),kind+" never returns focus to Conductor");
             prefs.setRefocusConductorAfterMusicEquipSpace(false);
             restored=new SettingsStore(config);
@@ -296,6 +297,66 @@ public final class DevTests {
         }
     }
 
+    private static java.awt.image.BufferedImage nativePadImage(String nonce,NativeSongBookSync.Phase phase,boolean duplicate) {
+        var img=new java.awt.image.BufferedImage(400,180,java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var g=img.createGraphics();
+        for(int n=0;n<(duplicate?2:1);n++) {
+            int[] rgb={0x13eecc,0xf134d6,0,0,0,0,0,0,phase.rgb,0xdd9b28};
+            for(int i=0;i<6;i++)rgb[i+2]=NativeSongBookSync.nibble(Character.digit(nonce.charAt(i),16));
+            for(int i=0;i<10;i++){g.setColor(new java.awt.Color(rgb[i]));g.fillRect(20+i*8,30+n*50,8,8);}
+        }
+        g.dispose();return img;
+    }
+    private static void nativeSongBookSync() throws Exception {
+        String nonce="cafe12";
+        var img=nativePadImage(nonce,NativeSongBookSync.Phase.SYNC,false);
+        var marker=NativeSongBookSync.find(img,nonce);
+        check(marker!=null&&marker.phase()==NativeSongBookSync.Phase.SYNC&&marker.point().equals(new java.awt.Point(24,34)),
+                "native sync verifies actual nonce and click-through tile");
+        check(NativeSongBookSync.find(img,"cafe13")==null,"stale or corrupt native nonce never matches");
+        expectFailure(()->NativeSongBookSync.find(nativePadImage(nonce,NativeSongBookSync.Phase.SYNC,true),nonce),"ambiguous markers");
+        class Surface implements NativeSongBookSync.Surface {
+            NativeSongBookSync.Phase phase=NativeSongBookSync.Phase.SYNC;
+            int clicks=0; int dismissals=0; boolean stop=false, dismissFails=false;
+            public java.awt.Rectangle foreground(){return new java.awt.Rectangle(50,100,400,180);}
+            public java.awt.image.BufferedImage capture(java.awt.Rectangle r){return nativePadImage(nonce,phase,false);}
+            public void dismiss(java.awt.Point p,java.awt.Rectangle r) throws Exception {
+                check(phase==NativeSongBookSync.Phase.DONE&&p.equals(new java.awt.Point(138,134)),
+                        "dismiss hover targets verified terminal phase tile, not playable slot");
+                dismissals++;
+                if(dismissFails)throw new IOException("Pad already hidden");
+            }
+            public void click(java.awt.Point p,int tile,java.awt.Rectangle r,String n,NativeSongBookSync.Phase expected) {
+                check(p.equals(new java.awt.Point(74,134))&&tile==8&&phase==expected,"click stays on verified phased quickslot");
+                clicks++;
+                phase=stop?NativeSongBookSync.Phase.ERROR:
+                    phase==NativeSongBookSync.Phase.SYNC?NativeSongBookSync.Phase.INFO:NativeSongBookSync.Phase.DONE;
+            }
+        }
+        Surface success=new Surface();NativeSongBookSync.runSteps(success,nonce,250);
+        check(success.clicks==2&&success.dismissals==1,"two native activations then one harmless dismissal hover");
+        Surface earlyHide=new Surface();earlyHide.dismissFails=true;
+        NativeSongBookSync.runSteps(earlyHide,nonce,250);
+        check(earlyHide.clicks==2&&earlyHide.dismissals==1,"cleanup failure cannot turn acknowledged sync into failed sync");
+        Surface stopped=new Surface();stopped.stop=true;
+        expectFailure(()->NativeSongBookSync.runSteps(stopped,nonce,250),"native sync error");check(stopped.clicks==1&&stopped.dismissals==0,"do not click or dismiss before success");
+        Surface stale=new Surface();expectFailure(()->NativeSongBookSync.runSteps(stale,"cafe13",120),"stale marker");check(stale.clicks==0&&stale.dismissals==0,"no input on stale marker");
+        Path dir=Files.createTempDirectory("conductor-native-sync-");
+        try {
+            Path config=dir.resolve("settings.properties");
+            SettingsStore settings=new SettingsStore(config);
+            check(!settings.nativeSongBookSync(),"native mode off by default");
+            settings.setNativeSongBookSync(true);
+            check(new SettingsStore(config).nativeSongBookSync(),"native mode preference persists locally");
+        } finally {Files.deleteIfExists(dir.resolve("settings.properties"));Files.deleteIfExists(dir);}
+        CharacterInfo a=new CharacterInfo("node","PC","A","","win1","registered");
+        CharacterInfo b=new CharacterInfo("node","PC","B","","win2","registered");
+        check(ConductorFrame.assignmentCandidates(List.of(a,b),Set.of(a.key())).equals(List.of(b)),
+                "auto assignment excludes deliberately unassigned player");
+        check(ConductorFrame.assignmentCandidates(List.of(a,b),Set.of()).equals(List.of(a,b)),
+                "new song or explicit reassignment clears exclusion");
+    }
+
     /** No setlist required for Equip; optional library fields must never fabricate metadata. */
     private static void browsingFormatsAndNormalSongEquip() throws Exception {
         Path root=Files.createTempDirectory("conductor-display-equip-");
@@ -326,6 +387,14 @@ public final class DevTests {
                     List.of(alice),"node",Map.of(9,"Basic Harp"));
             check(planner.local().size()==1 && planner.local().get(0).instrument().equals("Basic Harp"),
                     "explicit Planner instrument remains supported");
+            var differentInstruments=SongEquipPlanner.planNetwork(unlabeled,Map.of(alice.key(),9,bob.key(),9),
+                    List.of(alice,bob),Map.of(),Map.of(
+                            alice.key(),new SongEquipPlanner.PlannedInstrument(9,"Basic Harp"),
+                            bob.key(),new SongEquipPlanner.PlannedInstrument(9,"Basic Lute")));
+            check(differentInstruments.targets().get(0).instrument().equals("Basic Harp") &&
+                    differentInstruments.targets().get(1).instrument().equals("Basic Lute"),
+                    "shared setlist track retains each character's explicit instrument");
+
             Path catalog=root.resolve("SongBook3Data.plugindata");
             Files.writeString(catalog,"return {Songs={{Filepath='/songs/';Filename='duet';Artist='Composer';Tracks={"+
                     "{Id='9';Name='Melody (3:05) - Basic Lute';PartName='Basic Lute';},"+
@@ -1981,9 +2050,96 @@ public final class DevTests {
                     until(hostInbox,"EVENT",m->m.at(1).equals("RemoteLute")&&m.at(2).equals("INPUT SENT: EQUIP"));
                     check(remoteTyped.stream().filter(k->k.contains("quickslot Alt+3")).count()==1,
                             "failed input is retried because equip history was not updated");
+                    // A real LAN-shaped split transition: ready host flute, changing remote drum -> lute.
+                    Path abc=temp.resolve("transition.abc");
+                    Files.writeString(abc,"X:1\nT:Next - Basic Flute\nK:C\nC|\nX:2\nT:Next - Basic Lute\nK:C\nD|\n");
+                    Music.Song next=Music.read(temp,abc);
+                    remoteProfiles.upsert(new ProfileStore.Profile("RemoteLute","Basic Lute",null,
+                            Map.of("Basic Drum","Alt+3","Basic Lute","Alt+2")));
+                    remoteAgent.publishCapabilities("RemoteLute");
+                    String token=UUID.randomUUID().toString();
+                    String sameTrack=new SetlistTransition.Requirement(1,"Basic Flute").encode(token);
+                    String switchTrack=new SetlistTransition.Requirement(2,"Basic Lute").encode(token);
+                    hostTyped.clear();remoteTyped.clear();
+                    transitionPair(conductor,follower,hostInbox,next,SetlistTransition.SYNC_SAME,sameTrack,switchTrack,
+                            "INPUT SENT: PREPARE","SETLIST SKIPPED: needs instrument change");
+                    check(hostTyped.stream().filter(k->k.startsWith("DEMO") && k.contains("/play ")).count()==1,
+                            "same-instrument host syncs before the end of the song");
+                    check(remoteTyped.stream().noneMatch(k->k.startsWith("DEMO")),
+                            "changing follower receives no early sync");
+                    transitionPair(conductor,follower,hostInbox,next,SetlistTransition.MUSIC_SWITCH,sameTrack,switchTrack,
+                            "SETLIST SKIPPED: instrument unchanged","INPUT SENT: MUSIC");
+                    transitionPair(conductor,follower,hostInbox,next,SetlistTransition.SYNC_SWITCHED,sameTrack,switchTrack,
+                            "SETLIST SKIPPED: instrument unchanged","FAILED: Required instrument not sent successfully");
+                    failNextShortcut.set(true);
+                    transitionPair(conductor,follower,hostInbox,next,SetlistTransition.EQUIP_SWITCH,sameTrack,switchTrack,
+                            "SETLIST SKIPPED: instrument unchanged","FAILED: simulated input driver failure");
+                    transitionPair(conductor,follower,hostInbox,next,SetlistTransition.SYNC_SWITCHED,sameTrack,switchTrack,
+                            "SETLIST SKIPPED: instrument unchanged","FAILED: Required instrument not sent successfully");
+                    transitionPair(conductor,follower,hostInbox,next,SetlistTransition.EQUIP_SWITCH,sameTrack,switchTrack,
+                            "SETLIST SKIPPED: instrument unchanged","INPUT SENT: EQUIP");
+                    transitionPair(conductor,follower,hostInbox,next,SetlistTransition.EQUIP_SWITCH,sameTrack,switchTrack,
+                            "SETLIST SKIPPED: instrument unchanged","EQUIP SKIPPED: unchanged");
+                    transitionPair(conductor,follower,hostInbox,next,SetlistTransition.MUSIC_SWITCH,sameTrack,switchTrack,
+                            "SETLIST SKIPPED: instrument unchanged","INPUT SENT: MUSIC");
+                    transitionPair(conductor,follower,hostInbox,next,SetlistTransition.SYNC_SWITCHED,sameTrack,switchTrack,
+                            "SETLIST SKIPPED: instrument unchanged","INPUT SENT: PREPARE");
+                    check(remoteTyped.stream().filter(k->k.startsWith("DEMO") && k.endsWith("<= /music")).count()==2,
+                            "both music toggles go to the same original changing cohort");
+                    check(remoteTyped.stream().filter(k->k.startsWith("DEMO") && k.contains("quickslot Alt+2")).count()==1,
+                            "staged equip presses the private new key once, even after retry");
+                    check(remoteTyped.stream().filter(k->k.startsWith("DEMO") && k.contains("/play ")).count()==1,
+                            "changing follower syncs only after successful equip");
+                    check(hostTyped.stream().filter(k->k.startsWith("DEMO")).count()==2,
+                            "same-instrument host receives only the two early prepare chat commands");
+                    // Next selection, even another occurrence of the same song, establishes new groups.
+                    String newToken=UUID.randomUUID().toString();
+                    sameTrack=new SetlistTransition.Requirement(1,"Basic Flute").encode(newToken);
+                    switchTrack=new SetlistTransition.Requirement(2,"Basic Lute").encode(newToken);
+                    transitionPair(conductor,follower,hostInbox,next,SetlistTransition.SYNC_SAME,sameTrack,switchTrack,
+                            "INPUT SENT: PREPARE","INPUT SENT: PREPARE");
+                    hostTyped.clear();remoteTyped.clear();
+                    transitionPair(conductor,follower,hostInbox,next,SetlistTransition.MUSIC_SWITCH,sameTrack,switchTrack,
+                            "SETLIST SKIPPED: instrument unchanged","SETLIST SKIPPED: instrument unchanged");
+                    check(hostTyped.stream().noneMatch(k->k.startsWith("DEMO")) &&
+                            remoteTyped.stream().noneMatch(k->k.startsWith("DEMO")),"empty switch cohort sends no game input");
+                    conductor.send("ACTION",follower.id(),"RemoteLute","EQUIP_RESET","","","");
+                    until(hostInbox,"EVENT",m->m.at(1).equals("RemoteLute") && m.at(2).equals("EQUIP HISTORY CLEARED"));
+                    transitionPair(conductor,follower,hostInbox,next,SetlistTransition.MUSIC_SWITCH,sameTrack,switchTrack,
+                            "SETLIST SKIPPED: instrument unchanged","FAILED: Setlist transition changed");
+                    String unknown=UUID.randomUUID().toString();
+                    sameTrack=new SetlistTransition.Requirement(1,"Basic Flute").encode(unknown);
+                    switchTrack=new SetlistTransition.Requirement(2,"Basic Lute").encode(unknown);
+                    transitionPair(conductor,follower,hostInbox,next,SetlistTransition.SYNC_SAME,sameTrack,switchTrack,
+                            "INPUT SENT: PREPARE","SETLIST SKIPPED: needs instrument change");
+                    // An instrument/shortcut with no local mapping never sends a toggle.
+                    conductor.send("ACTION",follower.id(),"RemoteLute",SetlistTransition.MUSIC_SWITCH,next.gamePath(),
+                            new SetlistTransition.Requirement(2,"Basic Harp").encode(UUID.randomUUID().toString()),next.sha256());
+                    until(hostInbox,"EVENT",m->m.at(3).equals(SetlistTransition.MUSIC_SWITCH) && m.at(2).startsWith("FAILED: No saved quickslot"));
+                    check(remoteTyped.stream().noneMatch(k->k.startsWith("DEMO")),"unknown history and missing mapping do not send unsafe early sync or toggle");
+                    check(SetlistTransition.stateKind(SetlistTransition.SYNC_SAME).equals("PREPARE") &&
+                            SetlistTransition.stateKind(SetlistTransition.SYNC_SWITCHED).equals("PREPARE"),
+                            "both selective syncs update the same band dispatch status");
+
                 }
             }
         }finally{deleteTree(temp);}
+    }
+    private static void transitionPair(BandClient conductor,BandClient follower,BlockingQueue<Wire.Message> inbox,
+                                       Music.Song song,String kind,String hostTrack,String remoteTrack,
+                                       String expectedHost,String expectedRemote) throws Exception {
+        String a=UUID.randomUUID().toString(), b=UUID.randomUUID().toString();
+        conductor.send("ACTION",conductor.id(),"HostFlute",kind,song.gamePath(),hostTrack,song.sha256(),a);
+        conductor.send("ACTION",follower.id(),"RemoteLute",kind,song.gamePath(),remoteTrack,song.sha256(),b);
+        Map<String,String> replies=new HashMap<>();
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+        while(replies.size()<2 && System.nanoTime()<deadline) {
+            Wire.Message event=inbox.poll(200,TimeUnit.MILLISECONDS);
+            if(event!=null && event.type().equals("EVENT") && event.fields().size()==5 &&
+                    (event.at(4).equals(a)||event.at(4).equals(b)))replies.put(event.at(4),event.at(2));
+        }
+        check(replies.getOrDefault(a,"").startsWith(expectedHost),"setlist host "+kind+" expected "+expectedHost+" got "+replies.get(a));
+        check(replies.getOrDefault(b,"").startsWith(expectedRemote),"setlist remote "+kind+" expected "+expectedRemote+" got "+replies.get(b));
     }
     private static Map<String,Set<String>> awaitCapabilities(BlockingQueue<Wire.Message> queue,
             Set<String> expected, String requiredInstrument) throws Exception {

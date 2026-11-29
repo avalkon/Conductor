@@ -17,6 +17,7 @@ public final class LocalAgent implements AutoCloseable {
     /** Last successfully SENT instrument command, not a claim about actual game equipment.
      * Kept on the owning computer, never transmitted and never persisted. */
     private final LastEquipTracker equipHistory = new LastEquipTracker();
+    private final SetlistTransition.Tracker transitionHistory = new SetlistTransition.Tracker();
 
     private final ExecutorService inputQueue = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "conductor-game-input"); t.setDaemon(true); return t;
@@ -26,6 +27,8 @@ public final class LocalAgent implements AutoCloseable {
         Thread t = new Thread(r, "conductor-bridge-reports"); t.setDaemon(true); return t;
     });
     private final GameBackend backend;
+    private volatile boolean nativeSongBookSync;
+    public void setNativeSongBookSync(boolean value) { nativeSongBookSync=value; }
     private final Path musicDir;
     private final boolean live;
     private final Consumer<String> logger;
@@ -279,6 +282,7 @@ public final class LocalAgent implements AutoCloseable {
         network.send("REGISTER", character, instrument, win.title());
         Binding previous = bindings.put(character.toLowerCase(Locale.ROOT), binding);
         equipHistory.clear(character); // new window binding, so old input history is not trusted
+        transitionHistory.invalidate(character);
         if (previous != null && !Objects.equals(previous.statusFile(), statusFile)) monitor.untrack(previous.statusFile());
         saveProfile(binding);
         monitor.track(statusFile);
@@ -315,6 +319,7 @@ public final class LocalAgent implements AutoCloseable {
                 if (live) {
                     backend.sendShortcut(binding.window(),shortcut);
                     equipHistory.recordSuccess(binding.character(),instrument,shortcut);
+                    transitionHistory.invalidate(binding.character());
                 }
                 logger.accept((live ? "QUICKSLOT SENT" : "DRY-RUN QUICKSLOT")+ " " + binding.character() +
                         " " + instrument + " via " + shortcut + "; equip is NOT confirmed");
@@ -361,6 +366,7 @@ public final class LocalAgent implements AutoCloseable {
                         Shortcut shortcut = Shortcut.parse(saved);
                         InstrumentSwitcher.equip(binding, wanted.instrument(), shortcut, backend, logger);
                         equipHistory.recordSuccess(binding.character(), wanted.instrument(), shortcut);
+                        transitionHistory.invalidate(binding.character());
                     } catch (Exception e) {
                         problems.add(e.getMessage());
                         logger.accept("EQUIP SKIPPED: " + e.getMessage());
@@ -376,6 +382,7 @@ public final class LocalAgent implements AutoCloseable {
     public void remove(String name) throws IOException {
         Binding previous = bindings.remove(name.toLowerCase(Locale.ROOT));
         equipHistory.clear(name);
+        transitionHistory.invalidate(name);
         if (previous != null) { monitor.untrack(previous.statusFile()); reports.remove(previous.character().toLowerCase(Locale.ROOT)); network.send("REMOVE", previous.character()); }
     }
     public void onMessage(Wire.Message msg) {
@@ -405,15 +412,17 @@ public final class LocalAgent implements AutoCloseable {
         });
     }
     private String perform(Binding b, String kind, String path, String track, String hash) throws Exception {
-        if (!Set.of("REPORT", "MUSIC", "SELECT", "PREPARE", "START", "FOLLOW", "CUSTOM", "EQUIP", "EQUIP_CHANGED", "EQUIP_RESET", "SPACE", "FOCUS").contains(kind)) throw new IOException("Disallowed action");
+        if (!SetlistTransition.isAction(kind) && !Set.of("REPORT", "MUSIC", "SELECT", "PREPARE", "START", "FOLLOW", "CUSTOM", "EQUIP", "EQUIP_CHANGED", "EQUIP_RESET", "SPACE", "FOCUS").contains(kind)) throw new IOException("Disallowed action");
         if (kind.equals("EQUIP_RESET")) {
             equipHistory.clear(b.character());
+            transitionHistory.invalidate(b.character());
             logger.accept("EQUIP HISTORY CLEARED: " + b.character());
             return "EQUIP HISTORY CLEARED";
         }
         // Recheck bound window still exists, avoiding sending a command to a reused PID/XID.
         if (!(backend instanceof DemoBackend) && !backend.isValidWindow(b.window()))
             throw new IOException("Game window missing; click Refresh and re-register this character");
+        if(SetlistTransition.isAction(kind)) return performTransition(b,kind,path,track,hash);
         if (kind.equals("EQUIP") || kind.equals("EQUIP_CHANGED")) {
             // The coordinator chooses an instrument; THIS machine alone resolves
             // that instrument into its private saved shortcut and current game window.
@@ -430,6 +439,7 @@ public final class LocalAgent implements AutoCloseable {
             if(live) {
                 InstrumentSwitcher.equip(b,path,shortcut,backend,logger);
                 equipHistory.recordSuccess(b.character(),path,shortcut);
+                transitionHistory.invalidate(b.character());
             }
             return live?"INPUT SENT: EQUIP":"DRY-RUN: EQUIP";
         }
@@ -472,6 +482,12 @@ public final class LocalAgent implements AutoCloseable {
                 int part;
                 try { part = Integer.parseInt(track); } catch (NumberFormatException e) { throw new IOException("Invalid track ID"); }
                 if (part < 1 || part > 9999) throw new IOException("Invalid track ID");
+                if (kind.equals("PREPARE") && live && nativeSongBookSync) {
+                    logger.accept("NATIVE SONGBOOK SYNC "+b.character()+" => "+path+" X:"+part);
+                    NativeSongBookSync.prepare(backend,b.window(),path,part);
+                    logger.accept("SONGBOOK SYNC INFO ECHOED "+b.character());
+                    return "INPUT SENT: PREPARE (SongBook sync info echoed)";
+                }
                 commands.add("/conductor select " + path + " | " + part);
                 if (kind.equals("PREPARE")) commands.add("/play \"" + path + "\" " + part + " sync");
             }
@@ -494,6 +510,36 @@ public final class LocalAgent implements AutoCloseable {
                     "; watching " + b.statusFile() + " for LOTRO's delayed save");
         }
         return live ? "INPUT SENT: " + kind : "DRY-RUN: " + kind;
+    }
+    /** Run the same guarded, serialized input as ordinary actions, but only for
+     * the locally frozen setlist cohort. Do not expose private keyboard mappings. */
+    private String performTransition(Binding b,String kind,String path,String track,String hash) throws Exception {
+        SetlistTransition.Request request=SetlistTransition.Request.parse(track,path,hash);
+        String instrument=request.requirement().instrument();
+        ProfileStore.Profile profile=profiles==null?null:profiles.find(b.character());
+        String saved=profile==null?null:profile.shortcutFor(instrument);
+        if(saved==null)throw new IOException("No saved quickslot for "+b.character()+" / "+instrument);
+        Shortcut shortcut=Shortcut.parse(saved);
+        boolean matches=equipHistory.isUnchanged(b.character(),instrument,shortcut);
+        SetlistTransition.Group group=transitionHistory.classify(b.character(),request,shortcut,matches);
+        boolean sameAction=kind.equals(SetlistTransition.SYNC_SAME);
+        if(sameAction==group.switching()) {
+            String reason=group.switching()?"needs instrument change":"instrument unchanged";
+            logger.accept("SETLIST SKIPPED: "+b.character()+" ("+reason+")");
+            return "SETLIST SKIPPED: "+reason;
+        }
+        if(kind.equals(SetlistTransition.MUSIC_SWITCH)) return perform(b,"MUSIC","","","");
+        if(kind.equals(SetlistTransition.EQUIP_SWITCH)) {
+            if(matches)return "EQUIP SKIPPED: unchanged";
+            if(live) {
+                InstrumentSwitcher.equip(b,instrument,shortcut,backend,logger);
+                equipHistory.recordSuccess(b.character(),instrument,shortcut);
+            } else logger.accept("DRY-RUN SETLIST EQUIP "+b.character()+" => "+instrument+" via "+shortcut);
+            return live?"INPUT SENT: EQUIP":"DRY-RUN: EQUIP";
+        }
+        // A failed or missing Equip must not silently sync the changing cohort.
+        if(live && !matches)throw new IOException("Required instrument not sent successfully for "+b.character()+"; finish Equip before syncing");
+        return perform(b,"PREPARE",path,Integer.toString(request.requirement().track()),hash);
     }
     /** Explicitly refresh all local status files before running the suggestion algorithm.
      * Returns the latest verified instruments, without waiting for asynchronous roster updates.

@@ -129,6 +129,12 @@ public final class X11Backend implements GameBackend {
                     " differs from registered LOTRO window " + Long.toUnsignedString(expected));
     }
 
+    @Override public java.awt.Rectangle foregroundBounds(GameWindow window) throws Exception {
+        long expected=xid(window.id());
+        requireFocus(expected);
+        return LauncherPlatform.X11.geometry(runChecked(command,5,"xdotool","getwindowgeometry","--shell",Long.toUnsignedString(expected)));
+    }
+
     @Override public void focusWindow(GameWindow window) throws Exception {
         long requested = xid(window.id());
         if (!isValidWindow(window))
