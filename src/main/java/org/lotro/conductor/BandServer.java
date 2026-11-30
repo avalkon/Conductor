@@ -184,7 +184,7 @@ public final class BandServer implements AutoCloseable {
                 String correlation = m.fields().size() == 7 ? m.at(6) : "";
                 if (!correlation.isEmpty() && !CommandFocusTracker.validToken(correlation))
                     throw new IOException("Invalid action correlation ID");
-                if (!SetlistTransition.isAction(kind) && !Set.of("REPORT", "MUSIC", "SELECT", "PREPARE", "START", "FOLLOW", "CUSTOM", "EQUIP", "EQUIP_CHANGED", "EQUIP_RESET", "SPACE", "FOCUS").contains(kind)) { peer.send("ERROR", "Action not allowed"); return; }
+                if (!SetlistTransition.isAction(kind) && !Set.of("REPORT", "MUSIC", "SELECT", "PREPARE", "START", "FOLLOW", "FOLLOW_NAMED", "CUSTOM", "EQUIP", "EQUIP_CHANGED", "EQUIP_RESET", "SPACE", "FOCUS").contains(kind)) { peer.send("ERROR", "Action not allowed"); return; }
                 Peer target;
                 synchronized (this) {
                     if (!roster.containsKey(key(owner, character))) {
@@ -214,7 +214,11 @@ public final class BandServer implements AutoCloseable {
                 synchronized (this) {
                     String key=key(peer.id,m.at(0));
                     CharacterInfo old=roster.get(key);
-                    if(old!=null && m.at(1).startsWith("INPUT SENT:")) {
+                    if(old!=null && m.at(2).equals("FOLLOW_NAMED")) {
+                        CommandStates state=commandStates.computeIfAbsent(key,k->new CommandStates());
+                        state.namedFollow(m.at(1));
+                        roster.put(key,new CharacterInfo(old.nodeId(),old.computer(),old.name(),old.instrument(),old.window(),state.display()));
+                    } else if(old!=null && m.at(1).startsWith("INPUT SENT:")) {
                         if(m.at(2).equals("START")) {
                             // /playstart begins a new cycle for all musicians, not just the leader.
                             for(var entry:commandStates.entrySet())entry.getValue().resetPlayback();

@@ -10,7 +10,7 @@ import java.util.concurrent.TimeUnit;
  * stays on the owning computer and within its serialized game input queue. */
 final class NativeSongBookSync {
     enum Phase {
-        SYNC(0xf4e316), WAIT(0x157cf1), INFO(0x1bea52), DONE(0x9c30ec), ERROR(0xf15715);
+        SYNC(0xf4e316), WAIT(0x157cf1), INFO(0x1bea52), DONE(0x9c30ec), ERROR(0xf15715), TARGET(0x36b7f9), FOLLOW(0xf9a64a), MISS(0x8394b5);
         final int rgb;
         Phase(int rgb) { this.rgb=rgb; }
     }
@@ -87,7 +87,9 @@ final class NativeSongBookSync {
         throw new IOException("No fresh SongBook "+phase+" acknowledgement; no further clicks. Check patch, group chat and game visibility.");
     }
     private static void activate(Surface surface,String nonce,Phase phase,long timeoutMs) throws Exception {
-        Observed observed=await(surface,nonce,phase,timeoutMs);
+        activateObserved(surface,nonce,phase,await(surface,nonce,phase,timeoutMs));
+    }
+    private static void activateObserved(Surface surface,String nonce,Phase phase,Observed observed) throws Exception {
         // Check the exact marker again immediately before moving/clicking.
         Observed fresh=observe(surface,nonce);
         if(fresh==null||!fresh.equals(observed)||!surface.foreground().equals(observed.bounds))
@@ -99,6 +101,9 @@ final class NativeSongBookSync {
         activate(surface,nonce,Phase.SYNC,timeoutMs);
         activate(surface,nonce,Phase.INFO,timeoutMs);
         Observed done=await(surface,nonce,Phase.DONE,timeoutMs);
+        dismiss(surface,done);
+    }
+    private static void dismiss(Surface surface,Observed done) {
         // The phase tile is eight cells right of the first marker tile. It
         // dismisses the pad by mouse hover after we see the actual own echo.
         // If closing fails, the plugin hides it on its own timer.
@@ -108,10 +113,47 @@ final class NativeSongBookSync {
         catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); }
         catch(Exception ignored) { /* Acknowledged sync remains successful. */ }
     }
+    /** Explicit MISS allows another anchor; unknown/timeout never does. */
+    private static Observed awaitFollow(Surface surface,String nonce,Phase expected,long timeoutMs) throws Exception {
+        long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        do {
+            Observed seen=observe(surface,nonce);
+            if(seen!=null) {
+                if(seen.marker.phase()==Phase.ERROR)throw new IOException("SongBook stopped targeting; check game chat");
+                if(seen.marker.phase()==expected || seen.marker.phase()==Phase.MISS)return seen;
+            }
+            Thread.sleep(120);
+        } while(System.nanoTime()<deadline);
+        throw new IOException("No fresh SongBook "+expected+" acknowledgement; no further input");
+    }
+    static boolean followSteps(Surface surface,String nonce,long timeoutMs) throws Exception {
+        Observed target=awaitFollow(surface,nonce,Phase.TARGET,timeoutMs);
+        if(target.marker.phase()==Phase.MISS){dismiss(surface,target);return false;}
+        activateObserved(surface,nonce,Phase.TARGET,target);
+        Observed ready=awaitFollow(surface,nonce,Phase.FOLLOW,timeoutMs);
+        if(ready.marker.phase()==Phase.MISS){dismiss(surface,ready);return false;}
+        activateObserved(surface,nonce,Phase.FOLLOW,ready);
+        // Never try another anchor after issuing /follow, even if its acknowledgement is lost.
+        Observed done=await(surface,nonce,Phase.DONE,timeoutMs);
+        dismiss(surface,done);
+        return true;
+    }
+    static boolean follow(GameBackend backend,GameWindow window,String name) throws Exception {
+        NamedFollow.validateName(name);
+        String nonce=BridgeDiscovery.newToken().substring(0,6);
+        Surface surface=robotSurface(backend,window);
+        backend.sendChat(window,"/conductor target "+nonce+" "+name);
+        return followSteps(surface,nonce,8000);
+    }
     static void prepare(GameBackend backend,GameWindow window,String path,int part) throws Exception {
         String nonce=BridgeDiscovery.newToken().substring(0,6);
         String line="/conductor prep "+nonce+" "+path+" | "+part;
         if(line.length()>350)throw new IOException("Command line too long");
+        Surface surface=robotSurface(backend,window);
+        backend.sendChat(window,line);
+        runSteps(surface,nonce,8000);
+    }
+    private static Surface robotSurface(GameBackend backend,GameWindow window) throws Exception {
         Robot robot=new Robot();
         // Robot uses the desktop coordinate system. Restrict screenshots to the
         // visible portion of the foreground game; never save or share the image.
@@ -119,7 +161,7 @@ final class NativeSongBookSync {
         for(var device:GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices())
             desktop=desktop.union(device.getDefaultConfiguration().getBounds());
         final Rectangle screen=desktop;
-        Surface surface=new Surface() {
+        return new Surface() {
             public Rectangle foreground() throws Exception {
                 Rectangle clipped=backend.foregroundBounds(window).intersection(screen);
                 if(clipped.width<100||clipped.height<100)throw new IOException("Game window not visible on desktop");
@@ -143,7 +185,5 @@ final class NativeSongBookSync {
                 robot.mouseMove(p.x+tile*10,p.y+tile*2);
             }
         };
-        backend.sendChat(window,line);
-        runSteps(surface,nonce,8000);
     }
 }

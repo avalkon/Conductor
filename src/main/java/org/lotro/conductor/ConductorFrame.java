@@ -48,6 +48,8 @@ public final class ConductorFrame extends JFrame {
     private final JList<Music.Part> songPartsList = new JList<>(songPartsModel);
     private final JComboBox<CharacterInfo> musicCharacterChoice = new JComboBox<>();
     private final JComboBox<CharacterInfo> leaderChoice = new JComboBox<>();
+    private List<String> followBackupKeys=List.of();
+    private CharacterInfo rememberedLeader;
     private final JButton[] customCommandButtons = new JButton[SettingsStore.CUSTOM_BUTTONS];
     @SuppressWarnings("unchecked")
     private final JComboBox<String>[] customCommandTargets = createCommandTargets();
@@ -128,7 +130,7 @@ public final class ConductorFrame extends JFrame {
         Thread t = new Thread(r,"conductor-ui-worker"); t.setDaemon(true); return t;
     });
     public ConductorFrame(Options options, GameBackend backend, LocalAgent agent, BandClient client, BandServer server, ProfileStore profiles) {
-        super("LOTRO Conductor 0.12.18 — " + options.nodeName() + (options.local() ? " [LOCAL]" : options.host() ? " [HOST]" : " [AGENT]"));
+        super("LOTRO Conductor 0.12.19 — " + options.nodeName() + (options.local() ? " [LOCAL]" : options.host() ? " [HOST]" : " [AGENT]"));
         this.options = options; this.backend = backend; this.agent = agent; this.client = client; this.server = server; this.profiles = profiles;
         try { this.settings = new SettingsStore(profiles.path().resolveSibling("settings.properties")); }
         catch (IOException e) { throw new IllegalStateException("Cannot load Conductor settings: " + e.getMessage(), e); }
@@ -195,6 +197,7 @@ public final class ConductorFrame extends JFrame {
                 return this;
             }
         });
+        leaderChoice.addActionListener(e->{if(!rebuildingTable && leaderChoice.getSelectedItem() instanceof CharacterInfo member)rememberedLeader=member;});
         globalLeader.add(leaderChoice);
         navigation.add(globalLeader,BorderLayout.EAST);
         JPanel center = new JPanel(new BorderLayout(2,2));
@@ -251,16 +254,19 @@ public final class ConductorFrame extends JFrame {
         JPanel root = new JPanel(new BorderLayout(4,4));
         root.setBorder(BorderFactory.createEmptyBorder(5,8,5,8));
         root.add(new JScrollPane(rosterTable),BorderLayout.CENTER);
-        JPanel actions = new JPanel(new GridLayout(1,3,4,0));
+        JPanel actions = new JPanel(new GridLayout(1,4,4,0));
         JButton report = compactButton("Request bridge report", "Report");
         report.addActionListener(e -> actSelected("REPORT")); actions.add(report);
         JButton music = compactButton("Toggle /music (selected)", "/music");
         music.addActionListener(e -> actSelected("MUSIC")); actions.add(music);
         JButton follow = compactButton("Follow (except leader)", "Follow");
-        follow.setToolTipText("Send Select fellow 2, then /follow to every registered musician except the leader");
+        follow.setToolTipText("Target the named leader or configured backup anchor; then send /follow");
         follow.addActionListener(e -> followAllExceptLeader()); actions.add(follow);
+        JButton anchors=compactButton("Follow anchors", "Anchors");
+        anchors.setToolTipText("Choose optional backup leaders; anchors do not receive Follow commands");
+        anchors.addActionListener(e->chooseFollowAnchors()); actions.add(anchors);
         root.add(actions,BorderLayout.SOUTH);
-        if(!options.host()) {report.setEnabled(false);music.setEnabled(false);follow.setEnabled(false);}
+        if(!options.host()) {report.setEnabled(false);music.setEnabled(false);follow.setEnabled(false);anchors.setEnabled(false);}
         return root;
     }
     /** The music tab follows SongBook: controls, directory/song browser, then part list. */
@@ -734,7 +740,7 @@ public final class ConductorFrame extends JFrame {
         addSettingLine(controls, pasteNote);
         JCheckBox nativeSync=new JCheckBox("Native SongBook sync + sync info (experimental; local)",settings.nativeSongBookSync());
         addSettingLine(controls,nativeSync);
-        nativeSync.setToolTipText("Requires the bundled SongBook3 1.25.5 bridge patch in each client. Keep game windows visible; no fallback after a failed click.");
+        nativeSync.setToolTipText("Requires SongBook3 1.26.0 in each client. Keep game windows visible; no fallback after a failed click.");
         nativeSync.addActionListener(e -> {
             try { settings.setNativeSongBookSync(nativeSync.isSelected()); agent.setNativeSongBookSync(nativeSync.isSelected()); }
             catch(IOException ex) { nativeSync.setSelected(settings.nativeSongBookSync()); error("Cannot save native sync: "+ex.getMessage()); }
@@ -742,7 +748,7 @@ public final class ConductorFrame extends JFrame {
         JLabel nativeNote=new JLabel();
         nativeNote.setForeground(Color.GRAY);
         nativeNote.setFont(nativeNote.getFont().deriveFont(Font.PLAIN,11f));
-        noteLabels.put(nativeNote,"Optional two quickslot clicks from the game itself. Requires SongBook3 1.25.5 patch, visible game, fellowship/raid chat. Disable for ordinary typed sync.");
+        noteLabels.put(nativeNote,"Optional two quickslot clicks from the game itself. Requires SongBook3 1.26.0, visible game, fellowship/raid chat. Disable for ordinary typed sync.");
         addSettingLine(controls,nativeNote);
         JButton resetEquipHistory = new JButton("Reset remembered Equip shortcuts (all computers)");
         resetEquipHistory.setToolTipText("Clear each agent's last successful Equip command. Next Equip can send the shortcut again.");
@@ -754,8 +760,12 @@ public final class ConductorFrame extends JFrame {
             log("Requested Equip-history reset for "+roster.size()+" registered musician(s)");
         });
         addSettingLine(controls,resetEquipHistory);
+        JCheckBox legacyFollow=new JCheckBox("Use legacy fellow 2 Follow (unverified; no backups)",settings.legacyFollow());
+        legacyFollow.setEnabled(options.host());
+        legacyFollow.addActionListener(e->{try{settings.setLegacyFollow(legacyFollow.isSelected());}catch(IOException ex){legacyFollow.setSelected(settings.legacyFollow());error("Cannot save Follow setting: "+ex.getMessage());}});
+        addSettingLine(controls,legacyFollow);
         JPanel fellowRow=new JPanel(new FlowLayout(FlowLayout.LEFT,5,0));
-        fellowRow.add(new JLabel("Select fellow 2 keybind:"));
+        fellowRow.add(new JLabel("Legacy fellow 2 keybind:"));
         JButton fellowButton=new JButton(settings.fellowTwoShortcut().isBlank()?"Assign":settings.fellowTwoShortcut());
         fellowButton.setToolTipText("Press/enter shortcut, Escape to cancel, Space to unassign");
         fellowButton.addActionListener(e -> ShortcutEditor.open(this,"Select fellow 2",
@@ -770,7 +780,7 @@ public final class ConductorFrame extends JFrame {
         String[] notes={
             "Identification wait is 15–600 seconds (default 120); change it on This computer.",
             "Equip can skip unchanged instrument shortcuts when enabled. History is based on successful input, not bridge reports; manual in-game changes are unknown.",
-            "Auto-equip sends mapped quickslots without /music toggles. Turn it OFF for staged transitions in setlist mode. Follow sends Select fellow 2 then /follow.",
+            "Auto-equip sends mapped quickslots without /music toggles. Turn it OFF for staged transitions in setlist mode. Follow uses named raid targets via the current SongBook bridge; choose optional backups in Band roster. Legacy Follow can be enabled explicitly; it has no verified targeting or backups.",
             "Assign All prefers the last synced instrument; confirmation settings never disable window checks or command validation."
         };
         for(String text:notes) {
@@ -1123,11 +1133,15 @@ public final class ConductorFrame extends JFrame {
     private void refreshMusicChoices() {
         CharacterInfo selected=(CharacterInfo)musicCharacterChoice.getSelectedItem();
         CharacterInfo leader=(CharacterInfo)leaderChoice.getSelectedItem();
+        if(leader!=null)rememberedLeader=leader;
         musicCharacterChoice.removeAllItems();
         leaderChoice.removeAllItems();
         for(CharacterInfo c:roster) {musicCharacterChoice.addItem(c);leaderChoice.addItem(c);}
         chooseMatching(musicCharacterChoice,selected);
-        chooseMatching(leaderChoice,leader);
+        if(rememberedLeader!=null) {
+            leaderChoice.setSelectedIndex(-1);
+            chooseMatching(leaderChoice,rememberedLeader);
+        } else if(leaderChoice.getSelectedItem() instanceof CharacterInfo first) rememberedLeader=first;
         refreshCustomCommandTargets();
     }
     private void chooseMatching(JComboBox<CharacterInfo> box, CharacterInfo value) {
@@ -1174,18 +1188,38 @@ public final class ConductorFrame extends JFrame {
                 "Toggle /music on clients",JOptionPane.WARNING_MESSAGE)) return;
         sendActions(recipients.stream().map(c -> new PendingAction(c,"MUSIC","","","")).toList());
     }
+    private void chooseFollowAnchors() {
+        CharacterInfo leader=chosenLeader()==null?rememberedLeader:chosenLeader();
+        if(leader==null){log("Choose a leader first");return;}
+        List<CharacterInfo> choices=roster.stream().filter(c->!c.key().equals(leader.key())).toList();
+        JList<String> list=new JList<>(choices.stream().map(c->c.name()+" ("+c.computer()+")").toArray(String[]::new));
+        list.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
+        list.setVisibleRowCount(Math.min(9,Math.max(3,choices.size())));
+        list.setSelectedIndices(java.util.stream.IntStream.range(0,choices.size()).filter(i->followBackupKeys.contains(choices.get(i).key())).toArray());
+        JPanel panel=new JPanel(new BorderLayout(3,3));
+        panel.add(new JLabel("<html>Leader first, then selected backups in list order.<br>Backup anchors stay independent; Ctrl-click to select several.<br>Settings apply for this session.</html>"),BorderLayout.NORTH);
+        panel.add(new JScrollPane(list),BorderLayout.CENTER);
+        if(JOptionPane.showConfirmDialog(this,panel,"Follow anchors",JOptionPane.OK_CANCEL_OPTION)==JOptionPane.OK_OPTION) {
+            followBackupKeys=Arrays.stream(list.getSelectedIndices()).mapToObj(i->choices.get(i).key()).toList();
+            log("Saved "+followBackupKeys.size()+" backup follow anchors for this session");
+        }
+    }
     private void followAllExceptLeader() {
-        CharacterInfo leader = chosenLeader();
-        if (leader == null) { log("Choose a leader before using Follow"); return; }
-        String key = settings.fellowTwoShortcut();
-        if (key.isBlank()) { error("Assign a Select fellow 2 keybind in Settings first"); return; }
-        // Do not query the bridge: it cannot confirm either current target or follow state.
-        List<CharacterInfo> followers;
-        try { followers = BandTargets.exceptLeader(roster,leader); }
-        catch (IllegalArgumentException invalidLeader) { log(invalidLeader.getMessage()); return; }
-        if (followers.isEmpty()) { log("No non-leader characters to follow"); return; }
-        sendActions(followers.stream().map(c -> new PendingAction(c,"FOLLOW",key,"","")).toList());
-        log("Follow sent to " + followers.size() + " musician(s); leader " + leader.name() + " excluded.");
+        try {
+            if(settings.legacyFollow()) {
+                CharacterInfo leader=chosenLeader();
+                if(leader==null){error("Choose a present leader for legacy Follow");return;}
+                String key=settings.fellowTwoShortcut();
+                if(key.isBlank()){error("Assign legacy fellow 2 keybind in Settings first");return;}
+                List<CharacterInfo> followers=BandTargets.exceptLeader(roster,leader);
+                sendActions(followers.stream().map(c->new PendingAction(c,"FOLLOW",key,"","")).toList());
+                log("Legacy Follow requested; target selection is not verified");return;
+            }
+            NamedFollow.Plan plan=NamedFollow.plan(List.copyOf(roster),chosenLeader()==null?rememberedLeader:chosenLeader(),followBackupKeys);
+            if(plan.followers().isEmpty()){log("No non-anchor characters to follow");return;}
+            sendActions(plan.followers().stream().map(c -> new PendingAction(c,"FOLLOW_NAMED",plan.names(),"","")).toList());
+            log("Follow requested for "+plan.followers().size()+" musician(s); anchors: "+plan.names());
+        } catch(IOException invalid){error(invalid.getMessage());}
     }
     private CharacterInfo chosenLeader() {
         return (CharacterInfo) leaderChoice.getSelectedItem();
@@ -1692,6 +1726,7 @@ public final class ConductorFrame extends JFrame {
                 case SetlistTransition.SYNC_SAME -> "Sync same";
                 case SetlistTransition.MUSIC_SWITCH -> "/music switchers";
                 case SetlistTransition.EQUIP_SWITCH -> "Equip switchers";
+                case "FOLLOW_NAMED" -> "Follow";
                 default -> "Sync changed";
             };
             return label+": "+sent+" sent, "+skipped+" skipped, "+failed+" failed"
@@ -1753,7 +1788,7 @@ public final class ConductorFrame extends JFrame {
         long request = ++latestFocusRequest;
         boolean focusAfter = options.host() && actions.stream()
                 .allMatch(action -> refocusCategory(action.kind(),settings));
-        boolean selective=actions.stream().allMatch(action -> SetlistTransition.isAction(action.kind()));
+        boolean selective=actions.stream().allMatch(action -> SetlistTransition.isAction(action.kind()) || action.kind().equals("FOLLOW_NAMED"));
         final TransitionResults results=selective?new TransitionResults(actions.get(0).kind(),actions.size()):null;
         if(!focusAfter && !selective) {
             for(PendingAction action:actions) sendActionRaw(action, "");

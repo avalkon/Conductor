@@ -412,7 +412,7 @@ public final class LocalAgent implements AutoCloseable {
         });
     }
     private String perform(Binding b, String kind, String path, String track, String hash) throws Exception {
-        if (!SetlistTransition.isAction(kind) && !Set.of("REPORT", "MUSIC", "SELECT", "PREPARE", "START", "FOLLOW", "CUSTOM", "EQUIP", "EQUIP_CHANGED", "EQUIP_RESET", "SPACE", "FOCUS").contains(kind)) throw new IOException("Disallowed action");
+        if (!SetlistTransition.isAction(kind) && !Set.of("REPORT", "MUSIC", "SELECT", "PREPARE", "START", "FOLLOW", "FOLLOW_NAMED", "CUSTOM", "EQUIP", "EQUIP_CHANGED", "EQUIP_RESET", "SPACE", "FOCUS").contains(kind)) throw new IOException("Disallowed action");
         if (kind.equals("EQUIP_RESET")) {
             equipHistory.clear(b.character());
             transitionHistory.invalidate(b.character());
@@ -454,6 +454,14 @@ public final class LocalAgent implements AutoCloseable {
             logger.accept((live?"SPACE SENDING ":"DRY-RUN SPACE ")+b.character());
             if(live) backend.sendShortcut(b.window(),Shortcut.parse("SPACE"));
             return live?"INPUT SENT: SPACE":"DRY-RUN: SPACE";
+        }
+        if (kind.equals("FOLLOW_NAMED")) {
+            String target=NamedFollow.attempt(path,b.character(),name -> {
+                logger.accept("FOLLOW target attempt: "+b.character()+" => "+name);
+                if(!live || backend instanceof DemoBackend)return true;
+                return NativeSongBookSync.follow(backend,b.window(),name);
+            });
+            return (live?"INPUT SENT: FOLLOW ":"DRY-RUN: FOLLOW ")+target;
         }
         if (kind.equals("FOLLOW")) {
             // ACTION field "path" is a bounded portable shortcut, NOT an arbitrary shell command.

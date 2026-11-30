@@ -1,13 +1,13 @@
 # LOTRO Conductor User Manual
 
-**User Manual · Version 0.12.15**  
+**User Manual · Version 0.12.18**  
 *Single-computer and multi-computer music control for The Lord of the Rings Online*
 
-**Development release** · 28 November 2026
+**Development release** · 29 November 2026
 
 This guide explains how to install, configure, and use Conductor with LOTRO and SongBook 3. It is written for musicians using the current desktop application, not for developers modifying the source code. Conductor is still a development build: there is no installer, and it is launched from a terminal or a supplied startup script. Some in-game results must be checked visually.
 
-> **Important:** “Sent” means Conductor dispatched a command to a registered game window. It does not prove that LOTRO performed the action. Sync readiness is only marked **ready** when the SongBook bridge reports a recognized confirmation.
+> **Important:** “Sent” normally means Conductor dispatched input, not that LOTRO performed the action. A native-sync success additionally requires SongBook’s own detailed sync-info echo. It does not prove that the instrument is correct or that the music started. The bridge marks readiness only after a recognized local confirmation.
 
 ## Quick start
 
@@ -22,11 +22,12 @@ This guide explains how to install, configure, and use Conductor with LOTRO and 
 
 **For several computers:** start one as **host** and the others as **join** using the same shared key and port. Register every character on the computer that actually runs that character. Operate the band from the host.
 
-### What changed since v0.12.7
+### What changed since v0.12.15
 
-- **Login:** saved accounts and encrypted passwords, a local launcher script or manual window selection, first-time page calibration, checked-account batch sign-in, and two refocus attempts between game launches.
-- **Computer:** selected launcher windows are automatically excluded from game discovery and commands; **Reset keyboard state** can release stuck modifiers.
-- **Settings:** optional Ctrl+V for long chat commands, clipboard preservation and fallback diagnostics; the existing confirmation preference also controls Login prompts. Length-based typing waits and the other music features remain available.
+- **Unassign (−):** remove a player from the current song without automatic matching adding them back.
+- **Faster song transitions:** Sync Same, /music Switch and Sync Changed work in both the regular library and imported setlists.
+- **Optional native SongBook sync:** one preparation line and two real quickslot activations send the native detailed instrument report. Bridge 0.11.1 fixes redundant selection callbacks and automatically dismisses the temporary movable sync pad. Native sync is off by default.
+
 
 ---
 
@@ -36,7 +37,8 @@ Conductor is a Java desktop program that controls registered LOTRO game windows.
 
 - Browse ABC music directly or use an optional SongBook library index for names, artists, part counts, and durations.
 - Assign each ABC `X:` part to a character manually or automatically using saved instrument quickslots.
-- Activate assigned instrument quickslots, select songs inside SongBook, prepare `/play … sync`, and send `/playstart` from the chosen leader.
+- Activate assigned instrument quickslots, select songs inside SongBook, prepare sync by typed chat or the optional native SongBook bridge, and send `/playstart` from the chosen leader.
+- Stage the next song by splitting assigned musicians into those keeping an instrument and those switching instruments.
 - Import a Conductor JSON setlist exported by the modified SongBook Planner.
 - Send `/music`, Follow, five configurable slash commands, and one Space keypress to registered clients.
 - Start a local launcher and sign in saved LOTRO accounts. Conductor launches clients but does **not** select an in-game character.
@@ -47,15 +49,15 @@ Conductor **does not transfer ABC music files**, install LOTRO plugins automatic
 
 | Tab | Main purpose |
 |:---|:---|
-| **Music** | Find songs, assign parts, Equip, Show in SongBook, Sync All, /playstart, setlists and custom actions. |
+| **Music** | Browse songs/setlists, Assign and Unassign, Equip, Show, Sync All, selective transition controls, /playstart and custom actions. |
 | **Band** | View all registered characters and their command status; request reports, toggle /music for a selected member, or Follow. |
 | **Computer** | Manage **this machine's** LOTRO windows, saved character profiles, bridge-status paths, and quickslots. |
 | **Login** | Start or select the local LOTRO launcher; manage encrypted account passwords, calibrate pages and log in checked accounts. |
-| **Settings** | Set confirmations, automatic assignments, repeat Equip, focus options, library display, custom commands, typing delays and clipboard behavior. |
+| **Settings** | Set confirmations, automatic assignments, repeat Equip, focus options, library display, custom commands, typing delays, clipboard and native sync options. |
 
 The **Leader** selector is beside the tabs and applies to the whole application.
 
-![Music workspace — earlier development capture; the music controls remain similar. The current navigation also includes Login.](images/music.png){width=4.6in}
+![Music workspace in an earlier development build. The current version adds Login, three selective transition buttons below the main action row, and Unassign next to manual Assign. See Sections 7 and 8 for current button names.](images/music.png){width=4.6in}
 
 ## 2. Before you start
 
@@ -63,13 +65,13 @@ The **Leader** selector is beside the tabs and applies to the whole application.
 
 - **Windows or Linux**, with **Java 17+** installed. For Linux live input, log in to an **X11** session and install `wmctrl`, `xdotool` and `xmodmap` so they are available on `PATH`. The last utility supports modifier recovery; `xprop` is recommended for identifying launcher processes under Wine.
 - The current build uses PowerShell, Windows window activation, and Java keyboard input on Windows. Linux uses X11 window IDs plus `wmctrl`/`xdotool`. Native Wayland input is not the primary supported path.
-- LOTRO game client(s) and compatible **SongBook 3** with Conductor bridge support for SongBook selection/report features. The supplied patch targets v1.25.4.2; the project describes v1.25.5 and newer as Conductor-ready.
+- LOTRO game client(s) and compatible **SongBook3** with Conductor bridge support for selection/report features. The optional native-sync path requires the two-file **SongBook3 v1.25.5 / Bridge 0.11.1** patch included with this release.
 - An ABC music directory on every computer that will perform. In a networked band, songs must have **matching relative paths and identical content**.
 - For LAN operation, a reachable host computer, the same **shared secret**, and access to TCP **38791** by default. Use this on a trusted LAN, not an internet-facing port.
 
 ### Get the application ready
 
-Extract `lotro-conductor-java-0.12.15.zip` into a working folder. The archive includes identical ready-to-run JARs at `dist/conductor.jar`, `release/conductor.jar`, and `target/conductor.jar`. Close Conductor before upgrading, extract the new archive, and make sure the window title says **0.12.15**. Your existing profiles, settings, account vault and calibration do not need to be recreated. Edit the sample local/host/slave launch scripts in `release/` for your paths, machine names and LAN key before using them. To build from source instead, open a terminal in the folder containing `pom.xml`:
+Extract `lotro-conductor-java-0.12.18.zip` into a working folder. The archive includes identical ready-to-run JARs at `dist/conductor.jar`, `release/conductor.jar`, and `target/conductor.jar`. Close Conductor before upgrading, extract the new archive, and make sure the window title says **0.12.18**. Your existing profiles, settings, account vault and calibration do not need to be recreated. Edit the sample local/host/slave launch scripts in `release/` for your paths, machine names and LAN key before using them. To build from source instead, open a terminal in the folder containing `pom.xml`:
 
 ```sh
 mvn clean package
@@ -78,27 +80,29 @@ java -jar target/conductor.jar --self-test
 
 Maven is needed **only to build** from source, not to run the precompiled JAR. To use the packaged JAR, substitute `dist/conductor.jar` for `target/conductor.jar` in the examples below.
 
-### SongBook setup (first-time installation)
+### SongBook setup
 
-If SongBook and its Conductor bridge **already work**, keep the existing Lua files; no plugin changes are required for v0.12.15. SongBook versions with the bridge already integrated do not need the older patch.
+**For standard typed sync:** if SongBook and its Conductor bridge already work, you may keep that installation. SongBook3 v1.25.5 already imports the bridge. An older, compatible v1.25.4.2 installation can use the legacy four-file patch in `bridge/SongBook3-patched/`; it contains Main.lua, ConductorBridge.lua and the Windows/Main/SongBook3Window.lua and TimerWindow.lua files. Do not install those older files over v1.25.5.
 
-For a fresh installation, make backups and copy these four files from the archive's `bridge/SongBook3-patched/` directory into their matching `Plugins/Sinduriel/SongBook3/` locations:
+**For native sync and sync info:** use SongBook3 v1.25.5 and Bridge 0.11.1. Install the new patch once in the plugin directory used by each relevant LOTRO installation:
+
+1. Unload SongBook3 in all affected game clients and back up the two installed files.
+2. From the Conductor archive's `bridge/SongBook3-v1.25.5/` folder, copy the following two files to their matching relative paths in `Documents/The Lord of the Rings Online/Plugins/Sinduriel/SongBook3/` (or the actual directory inside your Wine/Proton prefix).
 
 ```text
-Main.lua
 ConductorBridge.lua
 Windows/Main/SongBook3Window.lua
-Windows/Main/TimerWindow.lua
 ```
 
-These patches were prepared for the supplied SongBook 3 **v1.25.4.2**. If your SongBook files are customized or a different version, merge changes carefully instead of overwriting them wholesale. Start LOTRO, load SongBook in its Plugin Manager, and enter the following in game chat:
+3. Reload SongBook3 in each game client. Check chat for **Conductor: Bridge 0.11.1 loaded**. Leave the other SongBook files, settings, setlists and library data intact. Merge modifications if your SongBook source differs.
+4. Run the library builder if the ABC library has changed, reload the plugin and confirm the intended song exists in its index. Before enabling native sync in Settings, run the diagnostic commands below and test one character (see Section 8).
 
 ```text
 /conductor diagnose
 /conductor report
 ```
 
-A functioning diagnosis reports that the SongBook window is ready and shows a nonmissing song library when SongBook's index is available. The bridge saves character reports to a character-scoped `ConductorStatus.plugindata` file; LOTRO may take many seconds to write it.
+A functioning diagnosis reports that the SongBook window is ready and shows a nonmissing library when its index is available. The bridge saves character reports to a character-scoped `ConductorStatus.plugindata` file; LOTRO may take many seconds to write it. The native pad uses a separate immediate visual acknowledgement, not a wait for this file.
 
 ## 3. Start Conductor
 
@@ -150,7 +154,7 @@ java -jar dist/conductor.jar --join HOST_LAN_IP --name LinuxB \
 
 Replace `HOST_LAN_IP` with the host's real LAN IP address; use a distinct `--name` for each machine. **Both use the exact same key**, at least eight characters long. The default port is TCP `38791`; use `--port NUMBER` on every machine if changing it. There is currently no automatic LAN discovery or file transfer. If network traffic is blocked, allow communication to the host's selected port within your trusted local network.
 
-The **host** chooses songs and issues band actions. Every **follower** registers and manages its own characters on the **Computer** tab. Use the same Conductor version on all connected machines. Chat typing, clipboard handling, launcher settings and vaults are configured on each machine; they are not remote-controlled by the host.
+The **host** chooses songs and issues band actions. Every **follower** registers and manages its own characters on the **Computer** tab. Use the same Conductor version on all connected machines. Chat typing, clipboard handling, native sync, launcher settings and vaults are configured on each machine; they are not remote-controlled by the host.
 
 ## 4. Log in saved accounts
 
@@ -167,7 +171,7 @@ The **Login** tab is optional. It is a local launcher automation preview for peo
 
 The designated launcher is automatically excluded from the **Computer** window dropdown, auto-identification and game input, even with an identical title to the game clients. Passive refresh may preview a guessed candidate without excluding it. Select, verify/calibrate or start the launcher to designate it; click **Clear launcher** to undo a mistaken designation. Recognized launcher processes remain excluded independently. Exclusion is local to this computer and session; saved character profiles and registrations are not deleted.
 
-![Login controls and account checkboxes in v0.12.15. Example names only; no vault has been created and no launcher has been selected.](images/login-top.png){width=5.85in}
+![Login controls and account checkboxes from v0.12.15 (unchanged in this release). Example names only; no vault has been created and no launcher has been selected.](images/login-top.png){width=5.85in}
 
 ### Store and select accounts
 
@@ -275,9 +279,15 @@ In Settings you can enable **Automatically assign parts using saved quickslots (
 
 Select an `X:` track in **Tracks and assignments**, choose a character in **Assign to**, and click **Assign**. Selecting another track and assigning the same character **replaces** that character's previous part. The dropdown advances to the next unassigned character to speed up manual work.
 
+### Remove an assignment
+
+Choose the assigned player in the character dropdown and click **Unassign** (the small **−** button in compact windows). The track assignment is removed and the player shows **— out** in the dropdown. Auto-assignment and Assign All skip them for this loaded song. Assign them to a part manually to include them again; loading or reloading a song clears the exclusion.
+
+Unassign sends **no game input**, does not unregister the character, and does not exit music mode or cancel a part already prepared in LOTRO. If the player has already synced, clear that client's preparation/music state yourself before Play. You can remove someone during an existing staged transition without changing the remaining musicians' groups.
+
 ### Shared parts
 
-Two or more characters **may deliberately share the same `X:` part**. Such tracks display **[shared: approval needed]**. The first **Sync All** or **Show in SongBook** for that exact arrangement presents the list of shared parts and musicians. Choose **Continue with shared parts** to proceed or **Cancel** to send nothing. Approval lasts for the current session and is invalidated if you change the song or assignments—even if you later restore them. This specific safety dialog appears **even when ordinary confirmations are off**. SongBook's own Sync Check may still warn separately.
+Two or more characters **may deliberately share the same `X:` part**. Such tracks display **[shared: approval needed]**. The first **Sync All**, selective Sync or **Show in SongBook** for that exact arrangement presents the list of shared parts and musicians. Choose **Continue with shared parts** to proceed or **Cancel** to send nothing. Approval lasts for the current session and is invalidated if you change the song or assignments—even if you later restore them. This specific safety dialog appears **even when ordinary confirmations are off**. SongBook's own Sync Check may still warn separately.
 
 ## 8. Perform a song
 
@@ -290,12 +300,12 @@ A practical sequence from the host is:
 | 3 | **Toggle /music (All)** / **Space (All)**, if desired | Send a music toggle or one Space keypress; check actual state yourself. |
 | 4 | **Equip** | Send the required instrument quickslot to each assigned musician. Skips unchanged instrument shortcuts if the option is enabled. |
 | 5 | **Show in SongBook** (optional) | Ask each assigned client to select and highlight the song and its part in SongBook. |
-| 6 | **Sync All** | Send synchronized preparation commands to the assigned clients. |
+| 6 | **Sync All** | Prepare all assigned clients. Uses typed sync or the optional native SongBook sync configured on each owning computer. |
 | 7 | **/playstart** | Send start command through the selected leader. |
 
 **Order matters:** If changing instruments requires leaving music mode on your clients, handle `/music` and/or Space yourself before Equip, then return clients to the needed state before Sync All. Conductor intentionally does not attempt to infer music mode reliably. Space sends exactly **one** keypress per registered client, including the leader, and may affect chat/UI if focused there.
 
-**Show in SongBook** is separate from **Sync All**. **Last synced song** (top-right of Tracks and assignments) returns to the last song sent with Sync All and restores its assignments; it is not proof that the song played.
+**Show in SongBook** is separate from **Sync All**. **Last synced song** (top-right of Tracks and assignments) returns to the last song for which sync was requested and restores its assignments; it is not proof that the song played.
 
 ### What the status labels mean
 
@@ -307,7 +317,63 @@ A practical sequence from the host is:
 | `music=sent` | Conductor sent `/music`; not an on/off reading. |
 | `follow=sent` | The Follow input sequence was dispatched; target selection is not verified. |
 
-The host may report a successful **input dispatch** even when LOTRO has not acknowledged the action. Consult SongBook **Sync Check**, game chat, and what you see in the clients before starting a performance.
+The host may report successful **input dispatch** even when LOTRO has not acknowledged standard typed sync. For native sync, a successful result includes SongBook's own detailed report echo. This is not a guarantee of correct equipment: a wrong-instrument report can be successfully sent. Consult SongBook **Sync Check**, game chat and what you see in the clients before starting a performance.
+
+### Stage the next song with selective sync
+
+These controls are available in both the regular ABC library and imported setlist view. Larger windows display the full labels; narrow windows use **Sync Same**, **/music Switch** and **Sync Changed**. Start with the ordinary Equip, Sync All and Play workflow for your first song, so each owning computer has remembered successful instrument/shortcut history.
+
+Before staging, turn **off** automatic Equip when selecting a setlist song. The selective buttons are disabled in setlist mode while auto-Equip is on. Do not change shortcuts or instruments outside Conductor without checking/resetting its remembered history.
+
+The first selective action freezes two groups of assigned players on their owning computers:
+
+- **Same:** their last successfully dispatched instrument and shortcut match the next song's required instrument.
+- **Switching:** they require a different instrument or shortcut, or their remembered history is unknown. The leader is included if switching, regardless of the leader-exclusion preference for /music All.
+
+The groups do not change when Equip updates the saved history. This ensures both /music Switch presses target exactly the same switchers. The comparison is remembered command history, **not** live verification of equipment or music mode.
+
+| Step | Control | What happens |
+|:---|:---|:---|
+| 1 | Select next song and assign | While the current song plays, choose the next library song or setlist entry. Unassign anyone sitting out. |
+| 2 | **Sync Same** (Sync unchanged instruments) | Prepare only those keeping their instrument. Test whether your game clients accept preparation during the preceding song. |
+| 3 | **/music Switch** | At the end of the current song, toggle music mode for the switching group only. Check their state. |
+| 4 | **Equip** | Send the required new shortcuts to switchers only. Already successful matching shortcuts are not repeated during a staged transition. |
+| 5 | **/music Switch** | Toggle the same switching group back to the desired music mode. |
+| 6 | **Sync Changed** (Sync changed instruments) | Prepare the original switchers, only after their required Equip shortcut has been successfully dispatched. |
+| 7 | **/playstart** | Inspect SongBook readiness and actual equipment before starting through the leader. |
+
+Wait for each action's sent/skipped/failed summary and check the game windows before continuing. A switcher can be skipped or refused if mappings, equipment history or dispatch failed. If no characters are switching, switcher controls send no game input; if all are switching, Sync Same sends none.
+
+**Example:** Alice keeps her lute, Bob changes harp to flute, and Cara is sitting out. Unassign Cara. Sync Same prepares Alice. At the end of the preceding song, the two /music Switch actions and Equip target Bob, and Sync Changed prepares Bob. Check both musicians' readiness, then Play.
+
+If you change a part or instrument assignment after staging, reset the transition by double-clicking the selected song; normal loading/assignment behavior resumes and the exclusion list is cleared. Check actual equipment and music mode before restarting. Selecting a new song starts a new transition. Resetting history or re-registering a window can invalidate its old transition. The per-computer input queues and LAN command checks are still used.
+
+### Optional native SongBook sync and sync info
+
+The **Native SongBook sync + sync info (experimental; local)** checkbox is off by default. Enable it in Settings on each computer where you installed and tested Bridge 0.11.1. It applies to Sync All, Sync Same and Sync Changed; Show alone still selects the part without syncing.
+
+Standard sync sends a SongBook selection command and a typed `/play "song path" X sync` command. Native sync instead sends one combined selection/preparation line, then:
+
+1. SongBook selects the exact song and ABC X: part and displays a small **Conductor Sync** pad. Conductor validates the foreground game window, fresh colored marker and phase.
+2. Conductor clicks the real native Quickslot that runs Play Sync, then waits for that character's recognized ready event.
+3. The same quickslot becomes **Send sync info**. Conductor activates it to send SongBook's genuine detailed sync report to the configured group/user chat.
+4. Conductor waits for the matching own report echo before recording success. The pad closes after the acknowledgement (with an independent timeout as backup).
+
+The report uses SongBook's real equipped instrument and part, so an incorrect instrument can appear red instead of being mistaken for ready. If no instrument information is available, the native report may not be generated and the operation stops. It does not invent a report. The plugin Quickslot must remain visually accessible; its game alias cannot be executed by calling a Lua mouse handler alone.
+
+**Set up and test:** enter the appropriate music mode, ensure fellowship/raid chat is configured correctly in SongBook, and install the patch described in Section 2. Leave the game visible and test one registered window on a non-performance song, then several windows, then LAN. Test an incorrect instrument deliberately and confirm the expected wrong-instrument indication. Use the regular typed mode if native sync is not reliable in your setup. It may be slower on some machines due to foreground/phase verification.
+
+### Position or hide the native sync pad
+
+You do not need to keep the pad open. It appears only during preparation and automatically closes after the real report is acknowledged. It uses the standard LOTRO window frame. While idle, use:
+
+```text
+/conductor pad show
+```
+
+Drag the title bar to a clear position, then close it. The location is retained for the current plugin session; positioning mode has no live quickslot or marker. To close or clear the pad at any time, use `/conductor pad hide`. Do not move, cover or manually click an automatically operating pad. On failure the shortcut is cleared and the pad closes after the timeout; a stalled stage is cleaned up independently. A sync can have reached the game even if the info echo timed out: inspect game chat and SongBook's readiness before retrying.
+
+If you see **Selection changed** while using native sync, check that both v1.25.5 patch files were installed and Bridge 0.11.1 loaded. This release ignores redundant list selection notifications, while a genuine song, part or equipment change during an operation still cancels it.
 
 ## 9. Setlists and SongBook Planner
 
@@ -320,13 +386,13 @@ The modified SongBook Planner v11.6 can export a **Conductor JSON setlist** cont
 
 The JSON uses **paths relative to the Music root**. Example: `/songs/Condensed Music/2 Parts/Amaranth2` corresponds to `Music/songs/Condensed Music/2 Parts/Amaranth2.abc`. Linux filenames are case-sensitive. Conductor does not download missing files or silently choose another song. It can recognize a narrowly defined older export that accidentally omitted the top-level `songs/` directory.
 
-The Settings option **Send mapped quickslot keys when selecting a setlist song** enables automatic Equip when navigating an imported setlist. No automatic `/music` toggles or automatic Sync/Play are performed by that option.
+The Settings option **Send mapped quickslot keys when selecting a setlist song** enables automatic Equip when navigating an imported setlist. No automatic `/music` toggle, Sync or Play is performed. Turn it off before using split transitions in Section 8, so selecting the next song does not switch instruments during the current performance. Selective buttons work in the ordinary library too.
 
 ## 10. Band controls and custom commands
 
 On **Band**, select a musician from the roster and use **Report** to request a bridge update, or **/music** to toggle only the selected musician. **Follow** sends the saved **Select fellow 2** shortcut followed by `/follow` to **all registered musicians except the selected leader**. Configure the Select fellow 2 keybind in Settings using its assignment popup. Check the actual target in-game, since Conductor cannot verify whom the game selected.
 
-Five custom slash-command buttons appear beside the manual assignment control at the bottom of **Music**. Under **Settings → Music-tab commands**, enter a command (for example, `/bow`) and choose either **All** or one registered character, then click **Save**. The Music button displays the command or `none` if unconfigured; narrow windows may abbreviate its label, but the tooltip shows the full command and recipient.
+Five custom slash-command buttons appear beside Assign and Unassign at the bottom of **Music**. Under **Settings → Music-tab commands**, enter a command (for example, `/bow`) and choose either **All** or one registered character, then click **Save**. The Music button displays the command or `none` if unconfigured; narrow windows may abbreviate its label, but the tooltip shows the full command and recipient.
 
 **Confirmations:** When **Ask for confirmation before commands, assignments, login and deletion** is off, ordinary commands and optional Login actions can be dispatched immediately, including account removal. Shared-track approval remains mandatory, as do the warning before destructive clipboard replacement and the separate keyboard-reset warning. Vault unlock, launcher/page verification, window validation and ABC file checks are never disabled.
 
@@ -336,13 +402,13 @@ Five custom slash-command buttons appear beside the manual assignment control at
 |:---|:---|
 | **Ask for confirmation** | Show ordinary approval prompts for commands, assignments, optional Login actions and deletion. Changes apply immediately. |
 | **Automatically assign parts** | Apply quickslot-based matching automatically while browsing. |
-| **Send mapped quickslot keys when selecting a setlist song** | Equip instruments automatically on setlist selection; no automatic music toggle. |
+| **Send mapped quickslot keys when selecting a setlist song** | Equip instruments automatically on setlist selection; no automatic music toggle. Turn off to stage selective setlist transitions. |
 | **Equip: skip … same instrument** | Avoid repeating the last successfully sent instrument shortcut for a character. |
 | **Reset remembered Equip shortcuts** | Clear remembered shortcut history across connected computers; no game input. |
 | **Exclude selected leader from Toggle /music (All)** | Leave the leader out of the Music tab's group toggle. |
-| **Refocus selected leader window after Sync All** | Queue a focus-only request to the leader's registered game window after sync dispatch. |
-| **Refocus Conductor after /music, Equip, and Space** | Return the host Conductor window to the foreground after those commands complete. |
-| **Refocus Conductor after other commands (except Sync All)** | Return the host Conductor after `/playstart`, Follow, Show, custom commands, and Report. |
+| **Refocus selected leader window after Sync All** | Queue a focus-only request to the leader's registered game window after Sync All or a selective Sync. |
+| **Refocus Conductor after /music, Equip, and Space** | Return the host Conductor window to the foreground after those commands complete, including the selective /music and Equip actions. |
+| **Refocus Conductor after other commands (except Sync All)** | Return the host Conductor after `/playstart`, Follow, Show, custom commands and Report. Sync actions are excluded. |
 | **Show development log** | Display detailed action/network status in a panel. |
 | **Select fellow 2 keybind** | Shortcut used by Follow before sending `/follow`. |
 | **SongBook3Data.plugindata** | Optional file used to build metadata-rich song browsing and artist search. |
@@ -351,6 +417,7 @@ Five custom slash-command buttons appear beside the manual assignment control at
 | **Chat typing timing (this computer)** | Five locally saved delays to pace chat entry and prevent premature window switching. |
 | **Paste long commands (Ctrl+V)** | Optional paste for chat lines at or above the local character threshold (default 40). Off by default. |
 | **Preserve clipboard contents** | Default on. Protect rich/non-text items; restore plain text where possible. Off explicitly permits replacing the clipboard. |
+| **Native SongBook sync + sync info (experimental; local)** | Off by default. Requires the v1.25.5 bridge 0.11.1 patch; uses real quickslot activation and native sync-info echo. Test on each computer. |
 
 ### Chat typing timing
 
@@ -413,7 +480,7 @@ Settings and local launcher data sit beside the profiles file. The optional `--p
 | Local file | Contents |
 |:---|:---|
 | `profiles.properties` | Character names, instrument hints, bridge paths and quickslots. |
-| `settings.properties` | UI preferences, confirmations, focus, commands, chat timing and paste policy. |
+| `settings.properties` | UI preferences, confirmations, focus, commands, chat timing, paste policy and native-sync setting. |
 | `launcher.properties` | Account usernames, checked rows, launcher script path and login delays; no game passwords. |
 | `launcher.vault` | Encrypted saved game passwords. Keep private and keep the master password safe. |
 | `launcher-layout.bin` | Login form geometry and small reference patches of static page labels. |
@@ -435,12 +502,20 @@ Back these files up before upgrades or manual edits; never share your actual vau
 | **ABC not found / wrong path** | Check `--music-dir`, the `songs/` directory in JSON paths, filename case, and the file's existence on **each** machine. |
 | **Sync checksum mismatch** | Ensure the same song path **and identical ABC contents** are present on every participating computer. |
 | **Sync sent but not ready** | This may be only a delayed or unrecognized SongBook ready report; inspect game chat and Sync Check. |
+| **Unassigned player returns** | Exclusion applies only to the loaded song; reloading/loading another song clears it. Manual Assign opts the character in again. |
+| **Selective controls disabled** | Load a song on the host. In setlist mode disable automatic setlist Equip. |
+| **Sync Same skips a player** | Unknown/different last Equip history is classified as switching. Check shortcuts and actual instrument. |
+| **Sync Changed fails / assignment changed** | Check Equip results and required mappings. If assignments changed or history invalidated, verify game state, reload the song and stage again. |
+| **Native sync stopped: Selection changed** | Install both v1.25.5 patch files and reload Bridge 0.11.1. Do not change selections/equipment during the native sync operation. |
+| **No fresh SongBook acknowledgement** | Confirm the patch, indexed ABC, music mode, visible unobscured pad and group chat; try windowed mode. Inspect the actual part before retrying. Disable native sync on that owning computer to restore standard typed sync. |
+| **Conductor Sync pad stays visible** | Confirm the current JAR and Bridge 0.11.1. It hides after acknowledgement or timeout; use `/conductor pad hide` immediately. Position it while idle with `/conductor pad show`. |
+| **Native sync reports incorrect instrument** | This is actual SongBook feedback; equip the intended instrument and verify the part before preparing again. |
 | **Shared-part warning** | Review the musicians on the same `X:` ID and choose **Continue with shared parts** if intentional. |
 | **Follow chooses the wrong player** | Verify **Select fellow 2** maps to the intended LOTRO action; game targeting is not verifiable through the bridge. |
 | **Conductor gains focus but stays behind** | On Linux check `wmctrl`/`xdotool` and development-log errors; window-manager stacking policies may vary. |
 | **Remote commands not arriving** | Check host IP, same shared key/port, follower registration, LAN/firewall reachability, and application versions. |
 | **First or middle LOTRO windows receive only a few command letters** | On that machine, increase chat typing timing, especially *Extra ms per typed char* and *Min. before next window*. Verify that chat was ready before typing and watch the `CHAT INPUT SETTLED` log. |
-| **Timing controls seem missing on Windows** | Verify the window title reports **0.12.15**, not an older JAR, and scroll within **Settings** to Chat typing timing; Login timing is in the separate Login tab. |
+| **Timing controls seem missing on Windows** | Verify the window title reports **0.12.18**, not an older JAR, and scroll within **Settings** to Chat typing timing; Login timing is in the separate Login tab. |
 | **Garbled or inconsistent command characters** | Close chat, use Computer → Reset keyboard state, and test manual typing. Increase local timing. If the client remains corrupted, reopen it and re-identify. |
 | **Paste always falls back to typing** | Turn on development logging, note the exact clipboard fallback reason, and test with plain text. See the paste section. |
 | **No verified launcher found / identical titles** | Open the launcher, Refresh LOTRO windows, then use Pick active window. On Linux check X11, wmctrl and xdotool; xprop improves metadata. Verify or calibrate the correct login page. |
@@ -463,15 +538,15 @@ Open **Settings → Show development log**, reproduce the action, and note the c
 - [ ] The song and `X:` assignments are correct; intentional shared tracks are approved.
 - [ ] The leader is selected and the band is visibly ready for music.
 - [ ] **Equip** has sent only the instrument changes you intended.
-- [ ] **Sync All** has run; commands were fully delivered in every client, and SongBook's in-game sync state has been checked.
+- [ ] **Sync All** or both selective sync groups have completed. Check the detailed SongBook sync state and actual equipment, including any player who sat out.
 - [ ] The leader can issue **/playstart** at the chosen moment.
 
 ---
 
 ### Version notes and limitations
 
-This manual documents **Conductor v0.12.15**, the latest development release in this series. Older Music and Computer captures illustrate features retained from earlier builds; the Login illustrations are rendered from the current application's panel using example accounts. Read the current control descriptions where small labels differ.
+This manual documents **Conductor v0.12.18**, the latest development release in this series. Older Music and Computer captures illustrate retained features; the Login illustrations were rendered from v0.12.15 using example accounts. The current selective controls and transient native pad are described in the text; the illustrations do not depict the new pad. Read the current control descriptions where small labels differ.
 
-The application has no installer, automatic network discovery, automatic ABC file copying, automated in-game character selection or authoritative music-mode detection. Chat typing and launcher typing on Windows assume a US keyboard layout; the launcher preview accepts only printable ASCII usernames/passwords. The packaged v0.12.15 automated suite passed 526 assertions, including same-title launcher exclusion, confirmation settings, clipboard and keyboard recovery. Live launcher and clipboard behavior still depends on the actual clients, desktop/Wine environment, keyboard layout and configuration. Test one client and one account before using a full band.
+The application has no installer, automatic network discovery, automatic ABC file copying, automated in-game character selection or authoritative music-mode detection. Chat typing and launcher typing on Windows assume a US keyboard layout; the launcher preview accepts only printable ASCII usernames/passwords. The packaged v0.12.18 automated suite passed 586 Java assertions and the Lua bridge regression tests, including delayed selection callbacks, genuine selection changes, verified quickslot phases, timeout/dismissal, LAN commands, launcher exclusion and keyboard recovery. Live launcher and clipboard behavior still depends on the actual clients, desktop/Wine environment, keyboard layout and configuration. Native sync and the new pad must be verified in the live game, including the first sync after a song change, focus, DPI/scaling, group chat and wrong-instrument reporting. Test one client and one account before using a full band.
 
 *End of manual.*

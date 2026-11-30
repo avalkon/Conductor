@@ -27,6 +27,7 @@ public final class SettingsStore {
     private int identifyWaitSeconds = 120;
     private ChatInputTiming chatTiming = ChatInputTiming.DEFAULT;
     private boolean nativeSongBookSync=false;
+    private boolean legacyFollow=false;
     private ChatPastePolicy pastePolicy = ChatPastePolicy.DEFAULT;
 
     public SettingsStore(Path file) throws IOException {
@@ -37,6 +38,7 @@ public final class SettingsStore {
             Properties props = new Properties();
             try (InputStream in = Files.newInputStream(this.file)) { props.load(in); }
             nativeSongBookSync = Boolean.parseBoolean(props.getProperty("nativeSongBookSync","false"));
+            legacyFollow=Boolean.parseBoolean(props.getProperty("legacyFollow","false"));
             confirmActions = Boolean.parseBoolean(props.getProperty("confirmActions", "true"));
             autoAcceptMatches = Boolean.parseBoolean(props.getProperty("autoAcceptMatches", "false"));
             autoEquipSetlist = Boolean.parseBoolean(props.getProperty("autoEquipSetlist", "false"));
@@ -80,6 +82,8 @@ public final class SettingsStore {
     }
     public Path path() { return file; }
     public ChatInputTiming chatTiming() { return chatTiming; }
+    public boolean legacyFollow(){return legacyFollow;}
+    public void setLegacyFollow(boolean value) throws IOException { boolean old=legacyFollow;legacyFollow=value;try{save();}catch(IOException ex){legacyFollow=old;throw ex;} }
     public boolean nativeSongBookSync() { return nativeSongBookSync; }
     public void setNativeSongBookSync(boolean value) throws IOException {
         boolean old=nativeSongBookSync; nativeSongBookSync=value;
@@ -186,6 +190,7 @@ public final class SettingsStore {
         p.setProperty("songDisplayFormat",songDisplayFormat.name());
         p.setProperty("identifyWaitSeconds", Integer.toString(identifyWaitSeconds));
         p.setProperty("nativeSongBookSync",Boolean.toString(nativeSongBookSync));
+        p.setProperty("legacyFollow",Boolean.toString(legacyFollow));
         p.setProperty("pasteLongChat", Boolean.toString(pastePolicy.enabled()));
         p.setProperty("pasteThresholdChars", Integer.toString(pastePolicy.minimumCharacters()));
         p.setProperty("preserveChatClipboard", Boolean.toString(pastePolicy.preserveClipboard()));

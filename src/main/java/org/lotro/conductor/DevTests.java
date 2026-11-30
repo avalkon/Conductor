@@ -49,6 +49,7 @@ public final class DevTests {
         conductorX11RaiseSafety();
         compactUiAndWorkflow();
         nativeSongBookSync();
+        namedFollow();
         System.out.println("PASS — " + checks + " assertions; network/X11/bridge, quickslots, leader/conductor raise, and truthful command states");
     }
     /** Focus requests are allowed only through an authenticated coordinator and
@@ -94,6 +95,9 @@ public final class DevTests {
                         check(input.get(0).contains("/conductor select") && input.get(1).contains(" sync") && input.get(2).contains("focus-only"),
                                 "leader focus executes after sync within remote owner's input queue");
                         check(input.get(2).contains(game.id()), "focus targets the registered leader window");
+                        controller.send("ACTION",owner.id(),"Leader","FOLLOW_NAMED","Missing,Backup","","");
+                        until(controllerInbox,"EVENT", m -> m.at(1).equals("Leader") && m.at(2).equals("INPUT SENT: FOLLOW Missing"));
+                        check(events.stream().anyMatch(v->v.contains("FOLLOW target attempt: Leader => Missing")),"named Follow reaches remote local queue (demo)");
                     }
                 }
             }
@@ -306,6 +310,47 @@ public final class DevTests {
             for(int i=0;i<10;i++){g.setColor(new java.awt.Color(rgb[i]));g.fillRect(20+i*8,30+n*50,8,8);}
         }
         g.dispose();return img;
+    }
+    private static void namedFollow() throws Exception {
+        CharacterInfo leader=new CharacterInfo("a","A","Leader","","",""),
+            backup=new CharacterInfo("b","B","Backup","","",""),
+            follower=new CharacterInfo("b","B","Follower","","","");
+        var plan=NamedFollow.plan(List.of(leader,backup,follower),leader,List.of(backup.key(),"offline"));
+        check(plan.names().equals("Leader,Backup")&&plan.followers().equals(List.of(follower)),"independent anchors excluded; missing backup skipped");
+        check(NamedFollow.plan(List.of(backup,follower),leader,List.of(backup.key())).names().equals("Backup"),"unregistered primary falls back to configured anchor");
+        expectFailure(()->NamedFollow.plan(List.of(follower),leader,List.of(backup.key())),"no surviving registered anchors");
+        check(NamedFollow.plan(List.of(leader,backup,follower),leader,List.of()).followers().size()==2,"direct leader by default");
+        expectFailure(()->NamedFollow.plan(List.of(leader,backup,follower),null,List.of()),"no leader");
+        expectFailure(()->NamedFollow.names("Leader,leader"),"duplicate names");
+        expectFailure(()->NamedFollow.names("Leader /say"),"invalid name");
+        List<String> tried=new ArrayList<>();
+        check(NamedFollow.attempt(plan.names(),follower.name(),name->{tried.add(name);return name.equals("Backup");}).equals("Backup")&&tried.equals(List.of("Leader","Backup")),"ordered fallback on explicit miss");
+        tried.clear(); expectFailure(()->NamedFollow.attempt(plan.names(),follower.name(),name->{tried.add(name);throw new IOException("unknown completion");}),"stop on ambiguous dispatch");
+        check(tried.equals(List.of("Leader")),"no blind fallback on error");
+        tried.clear(); check(NamedFollow.attempt(plan.names(),"Leader",name->{tried.add(name);return true;}).equals("Backup")&&tried.equals(List.of("Backup")),"no self-targeting");
+        expectFailure(()->NamedFollow.attempt(plan.names(),follower.name(),name->false),"all anchors unavailable");
+        CommandStates state=new CommandStates(); state.sent("FOLLOW_NAMED"); check(state.follow().equals("sent"),"named follow sent status only");
+        state.namedFollow("INPUT SENT: FOLLOW Backup");check(state.follow().equals("sent(Backup)"),"report chosen anchor");
+        state.namedFollow("FAILED: no selection");check(state.follow().equals("unconfirmed"),"failure clears stale sent status");
+        Path config=Files.createTempDirectory("named-follow-settings");
+        try {SettingsStore prefs=new SettingsStore(config.resolve("settings.properties"));check(!prefs.legacyFollow(),"named follow default");prefs.setLegacyFollow(true);check(new SettingsStore(config.resolve("settings.properties")).legacyFollow(),"explicit legacy fallback persists");}finally{deleteTree(config);}
+        final String nonce="cafe12";
+        class TargetSurface implements NativeSongBookSync.Surface {
+            NativeSongBookSync.Phase phase=NativeSongBookSync.Phase.TARGET;
+            int clicks=0,dismissals=0; boolean missAfterClick,loseCompletion;
+            public java.awt.Rectangle foreground(){return new java.awt.Rectangle(100,100,240,160);}
+            public java.awt.image.BufferedImage capture(java.awt.Rectangle r){return nativePadImage(nonce,phase,false);}
+            public void click(java.awt.Point p,int tile,java.awt.Rectangle r,String n,NativeSongBookSync.Phase expected){
+                check(expected==phase&&n.equals(nonce),"follow click verifies phase and challenge");clicks++;
+                phase=phase==NativeSongBookSync.Phase.TARGET ? (missAfterClick?NativeSongBookSync.Phase.MISS:NativeSongBookSync.Phase.FOLLOW) : (loseCompletion?NativeSongBookSync.Phase.MISS:NativeSongBookSync.Phase.DONE);
+            }
+            public void dismiss(java.awt.Point p,java.awt.Rectangle expected){dismissals++;}
+        }
+        var success=new TargetSurface(); check(NativeSongBookSync.followSteps(success,nonce,250)&&success.clicks==2&&success.dismissals==1,"target then follow then dismiss");
+        var missing=new TargetSurface();missing.phase=NativeSongBookSync.Phase.MISS;check(!NativeSongBookSync.followSteps(missing,nonce,250)&&missing.clicks==0,"missing target gets no click");
+        var lost=new TargetSurface();lost.missAfterClick=true;check(!NativeSongBookSync.followSteps(lost,nonce,250)&&lost.clicks==1,"unconfirmed selection cannot dispatch follow");
+        var uncertain=new TargetSurface();uncertain.loseCompletion=true;expectFailure(()->NativeSongBookSync.followSteps(uncertain,nonce,250),"unknown follow completion must stop");check(uncertain.clicks==2,"no additional click after follow");
+        var stale=new TargetSurface();expectFailure(()->NativeSongBookSync.followSteps(stale,"cafe13",120),"stale challenge");check(stale.clicks==0,"stale pad ignored");
     }
     private static void nativeSongBookSync() throws Exception {
         String nonce="cafe12";
