@@ -4,7 +4,7 @@
   <img src="https://img.shields.io/badge/Linux-supported-FCC624?logo=linux&logoColor=white" alt="Linux" />
 </p>
 
-# LOTRO Conductor v0.12.7
+# LOTRO Conductor v0.12.18
 
 Conductor is a LotRO plug-beside intended for use in conjunction with SongBook3. SongBook3 versions 1.25.5 and up are ready-to-use with Conductor, v1.26.0 and up is required for native syncing with full sync info in SongBook. Linux+windows compatible, Linux specifically in x11. Wayland needs testing and development, and I don't have any machines using it. Windows testing has confirmed that local and host modes work fine on a single machine. Networked testing to come.
 
