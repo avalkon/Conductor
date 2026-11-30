@@ -6,7 +6,9 @@
 
 # LOTRO Conductor v0.12.7
 
-Conductor is a LotRO plug-beside intended for use in conjunction with SongBook3. SongBook3 versions 1.25.5 and up are ready-to-use with Conductor. Should be linux+windows compatible, but only tested in linux so far, specifically in x11. Wayland needs testing and development, and I don't have any machines using it. Windows testing has confirmed that local and host modes work fine on a single machine. Networked testing to come.
+Conductor is a LotRO plug-beside intended for use in conjunction with SongBook3. SongBook3 versions 1.25.5 and up are ready-to-use with Conductor, v1.26.0 and up is required for native syncing with full sync info in SongBook. Linux+windows compatible, Linux specifically in x11. Wayland needs testing and development, and I don't have any machines using it. Windows testing has confirmed that local and host modes work fine on a single machine. Networked testing to come.
+
+v0.12.18 adds an improved /follow, and adds native syncing, so Conductor activates the SongBook3 sync and send sync info commands, meaning full sync info in the Sync Check window in SongBook, instead of unconfirmed instruments. Super helpful to verify that everything equipped and synced properly.
 
 Two or more different characters may now intentionally share the same ABC `X:` part. In previous versions, **Sync All** and **Show in SongBook** aborted with `Two or more characters are assigned the same X: track ID`.
 
