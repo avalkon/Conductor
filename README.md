@@ -6,9 +6,9 @@
 
 # LOTRO Conductor v0.12.18
 
-Conductor is a LotRO plug-beside intended for use in conjunction with SongBook3. SongBook3 versions 1.25.5 and up are ready-to-use with Conductor, v1.26.0 and up is required for native syncing with full sync info in SongBook. Linux+windows compatible, Linux specifically in x11. Wayland needs testing and development, and I don't have any machines using it. Windows testing has confirmed that local and host modes work fine on a single machine. Networked testing to come.
+Conductor is a LotRO plug-beside intended for use in conjunction with SongBook3. SongBook3 versions 1.25.5 and up are ready-to-use with Conductor, v1.26.0 and up is required for native syncing with full sync info in SongBook3. Linux+windows compatible, Linux specifically in x11. Wayland needs testing and development, and I don't have any machines using it. Windows testing has confirmed that local and host modes work fine on a single machine. Networked testing to come.
 
-v0.12.18 adds an improved /follow, and adds native syncing, so Conductor activates the SongBook3 sync and send sync info commands, meaning full sync info in the Sync Check window in SongBook, instead of unconfirmed instruments. Super helpful to verify that everything equipped and synced properly.
+v0.12.18 adds an improved /follow, part unassignment button, selective /music and sync buttons(for characters that do or do not need to swap instruments for the next song), and adds native syncing(select it in settings), so Conductor activates the SongBook3 sync and send sync info commands, meaning full sync info in the Sync Check window in SongBook3, instead of unconfirmed instruments. Super helpful to verify that everything equipped and synced properly. V0.12.18 also adds a multi-box auto login with account info stored in a password protected encrypted file.
 
 Two or more different characters may now intentionally share the same ABC `X:` part. In previous versions, **Sync All** and **Show in SongBook** aborted with `Two or more characters are assigned the same X: track ID`.
 
